@@ -76,7 +76,8 @@ export default function PlanDetails() {
                         sets: pe.sets,
                         minReps: pe.min_reps,
                         maxReps: pe.max_reps,
-                        instruction: pe.instruction
+                        instruction: pe.instruction,
+                        rir: pe.rir !== undefined && pe.rir !== null ? pe.rir : undefined,
                     }))
                 }))
             };
@@ -178,7 +179,10 @@ export default function PlanDetails() {
                     </View>
                     <View style={styles.targetBadge}>
                         <Target size={12} color={colors.accent || colors.primary} />
-                        <Text style={styles.targetText}>{pe.sets}x{pe.minReps}-{pe.maxReps}</Text>
+                        <Text style={styles.targetText}>
+                            {pe.sets}x{pe.minReps}-{pe.maxReps}
+                            {pe.rir !== undefined && pe.rir !== null && pe.rir !== '' ? ` · RIR ${pe.rir}` : ''}
+                        </Text>
                     </View>
                 </View>
 

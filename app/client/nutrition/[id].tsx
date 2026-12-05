@@ -13,6 +13,8 @@ import {
     Check,
     ChevronLeft,
     ClipboardCheck,
+    Clock,
+    Copy,
     Database,
     Flag,
     Flame,
@@ -63,13 +65,44 @@ interface FoodItem {
     baseCarbs?: number;
     baseFat?: number;
     catalogFoodKey?: string;
+    option?: number; // 1 | 2
 }
 
 interface Meal {
     id: string;
     name: string;
-    foods: FoodItem[];
+    time?: string;
+    foods: FoodItem[]; // Opción 1
+    foodsOption2?: FoodItem[]; // Opción 2
 }
+
+const DEFAULT_MEAL_NAMES: Record<number, string[]> = {
+    1: ['Comida 1'],
+    2: ['Comida 1', 'Comida 2'],
+    3: ['Desayuno', 'Comida', 'Cena'],
+    4: ['Desayuno', 'Almuerzo', 'Comida', 'Cena'],
+    5: ['Desayuno', 'Colación Matutina', 'Comida', 'Colación Vespertina', 'Cena'],
+    6: ['Desayuno', 'Media Mañana', 'Comida', 'Merienda', 'Cena', 'Colación Nocturna'],
+    7: ['Desayuno', 'Media Mañana', 'Comida', 'Merienda', 'Cena', 'Colación 1', 'Colación 2'],
+    8: ['Desayuno', 'Media Mañana', 'Almuerzo', 'Comida', 'Merienda', 'Pre-Entreno', 'Cena', 'Post-Cena'],
+};
+
+const calcDiffPercent = (v1: number, v2: number): number => {
+    const base = Math.max(v1, v2);
+    if (base <= 0) return 0;
+    return Math.round((Math.abs(v1 - v2) / base) * 1000) / 10;
+};
+
+const getOptionTotals = (foods: FoodItem[] = []) => {
+    return foods.reduce((acc, f) => {
+        const mult = isNaN(f.amountMultiplier as any) ? 1 : (f.amountMultiplier || 1);
+        acc.calories += (Number(f.calories) || 0) * mult;
+        acc.protein += (Number(f.protein) || 0) * mult;
+        acc.carbs += (Number(f.carbs) || 0) * mult;
+        acc.fat += (Number(f.fat) || 0) * mult;
+        return acc;
+    }, { calories: 0, protein: 0, carbs: 0, fat: 0 });
+};
 
 interface PortionBaseInfo {
     id?: number | string;
@@ -345,6 +378,8 @@ export default function NutritionCalculatorScreen() {
     const { colors, mode } = useTheme();
     const styles = useMemo(() => getStyles(colors, mode, screenWidth >= 520), [colors, mode, screenWidth]);
     const [isSaving, setIsSaving] = useState(false);
+    const [isCalculating, setIsCalculating] = useState(false);
+    const [isAddingFood, setIsAddingFood] = useState(false);
 
     const client = clients.find(c => String(c.id) === String(id));
 
@@ -385,10 +420,12 @@ export default function NutritionCalculatorScreen() {
 
     // Diet Builder State
     const [meals, setMeals] = useState<Meal[]>([
-        { id: 'desayuno', name: 'Desayuno', foods: [] },
-        { id: 'almuerzo', name: 'Almuerzo', foods: [] },
-        { id: 'cena', name: 'Cena', foods: [] },
+        { id: 'meal-1', name: 'Desayuno', time: '', foods: [], foodsOption2: [] },
+        { id: 'meal-2', name: 'Almuerzo', time: '', foods: [], foodsOption2: [] },
+        { id: 'meal-3', name: 'Cena', time: '', foods: [], foodsOption2: [] },
     ]);
+    const [activeMealOption, setActiveMealOption] = useState<Record<string, 1 | 2>>({});
+    const [activeModalOption, setActiveModalOption] = useState<1 | 2>(1);
 
     // Modal Food Catalog & Calculator State
     const [isSearchModalOpen, setIsSearchModalOpen] = useState(false);
@@ -479,33 +516,39 @@ export default function NutritionCalculatorScreen() {
         const adjustment = safeFloat(caloricAdjustment, 0);
 
         if (!w || !h || !a) {
-            Alert.alert('Error', 'Por favor ingresa peso, altura y edad válidos.');
+            Alert.alert('Datos Incompletos', 'Por favor ingresa peso, altura y edad válidos antes de calcular.');
             return;
         }
 
-        let rmr = 0;
-        if (formula === 'mifflin') {
-            if (gender === 'Hombre') {
-                rmr = (10 * w) + (6.25 * h) - (5 * a) + 5;
-            } else {
-                rmr = (10 * w) + (6.25 * h) - (5 * a) - 161;
-            }
-        } else if (formula === 'harris') {
-            if (gender === 'Hombre') {
-                rmr = 66.5 + (13.75 * w) + (5.003 * h) - (6.75 * a);
-            } else {
-                rmr = 655.1 + (9.563 * w) + (1.850 * h) - (4.676 * a);
-            }
-        } else if (formula === 'tinsley') {
-            rmr = (24.8 * w) + 10;
-        }
+        setIsCalculating(true);
 
-        const calculatedTdee = Math.round(rmr * activity);
-        const calculatedTarget = Math.max(0, calculatedTdee + adjustment);
+        setTimeout(() => {
+            let rmr = 0;
+            if (formula === 'mifflin') {
+                if (gender === 'Hombre') {
+                    rmr = (10 * w) + (6.25 * h) - (5 * a) + 5;
+                } else {
+                    rmr = (10 * w) + (6.25 * h) - (5 * a) - 161;
+                }
+            } else if (formula === 'harris') {
+                if (gender === 'Hombre') {
+                    rmr = 66.5 + (13.75 * w) + (5.003 * h) - (6.75 * a);
+                } else {
+                    rmr = 655.1 + (9.563 * w) + (1.850 * h) - (4.676 * a);
+                }
+            } else if (formula === 'tinsley') {
+                rmr = (24.8 * w) + 10;
+            }
 
-        setTdee(calculatedTdee);
-        setTargetCalories(calculatedTarget);
-        calculateMacros(calculatedTarget, w);
+            const calculatedTdee = Math.round(rmr * activity);
+            const calculatedTarget = Math.max(0, calculatedTdee + adjustment);
+
+            setTdee(calculatedTdee);
+            setTargetCalories(calculatedTarget);
+            calculateMacros(calculatedTarget, w);
+            setIsCalculating(false);
+            showToast.success(`Requerimientos calculados: ${calculatedTarget} kcal/día`);
+        }, 350);
     };
 
     useEffect(() => {
@@ -554,39 +597,54 @@ export default function NutritionCalculatorScreen() {
                 }
 
                 if (rawMeals && rawMeals.length > 0) {
-                    const mappedMeals = rawMeals.map((m: any) => ({
-                        id: m?.id ? String(m.id) : (m?.name ? m.name.toLowerCase().replace(/\s+/g, '') : `meal_${Math.random()}`),
-                        name: m?.name || 'Comida',
-                        foods: ((m && m.foods) || []).map((f: any) => {
-                            const rawServing = String(f?.serving_size ?? f?.amountText ?? '100');
-                            const normU = normalizeUnit(f?.serving_unit || f?.unit || 'g');
-                            const parsedBaseQty = parseQuantity(rawServing) || (['g', 'ml'].includes(normU) ? 100 : 1);
-                            const cals = safeFloat(f?.calories);
-                            const prot = safeFloat(f?.protein);
-                            const carbs = safeFloat(f?.carbs);
-                            const fat = safeFloat(f?.fat);
+                    const mapRawFood = (f: any, defaultOpt = 1): FoodItem => {
+                        const rawServing = String(f?.serving_size ?? f?.amountText ?? '100');
+                        const normU = normalizeUnit(f?.serving_unit || f?.unit || 'g');
+                        const parsedBaseQty = parseQuantity(rawServing) || (['g', 'ml'].includes(normU) ? 100 : 1);
+                        const cals = safeFloat(f?.calories);
+                        const prot = safeFloat(f?.protein);
+                        const carbs = safeFloat(f?.carbs);
+                        const fat = safeFloat(f?.fat);
 
-                            return {
-                                id: String(f?.fatsecret_food_id || f?.id || `manual_${Math.random()}`),
-                                name: f?.name || 'Alimento',
-                                servingSize: `${rawServing} ${normU}`,
-                                calories: cals,
-                                protein: prot,
-                                carbs: carbs,
-                                fat: fat,
-                                unit: normU,
-                                amountMultiplier: 1,
-                                amountText: rawServing,
-                                baseQty: parsedBaseQty,
-                                baseCalories: cals,
-                                baseProtein: prot,
-                                baseCarbs: carbs,
-                                baseFat: fat,
-                            };
-                        })
-                    }));
+                        return {
+                            id: String(f?.fatsecret_food_id || f?.id || `manual_${Math.random()}`),
+                            name: f?.name || 'Alimento',
+                            servingSize: `${rawServing} ${normU}`,
+                            calories: cals,
+                            protein: prot,
+                            carbs: carbs,
+                            fat: fat,
+                            unit: normU,
+                            amountMultiplier: 1,
+                            amountText: rawServing,
+                            baseQty: parsedBaseQty,
+                            baseCalories: cals,
+                            baseProtein: prot,
+                            baseCarbs: carbs,
+                            baseFat: fat,
+                            option: f?.option ? Number(f.option) : defaultOpt,
+                        };
+                    };
+
+                    const mappedMeals: Meal[] = rawMeals.map((m: any, mIdx: number) => {
+                        const allFoods = Array.isArray(m?.foods) ? m.foods : [];
+                        const rawOpt1 = Array.isArray(m?.foods_option_1) && m.foods_option_1.length > 0
+                            ? m.foods_option_1
+                            : allFoods.filter((f: any) => (f?.option ?? 1) == 1);
+                        const rawOpt2 = Array.isArray(m?.foods_option_2) && m.foods_option_2.length > 0
+                            ? m.foods_option_2
+                            : allFoods.filter((f: any) => f?.option == 2);
+
+                        return {
+                            id: m?.id ? String(m.id) : `meal_${mIdx}_${Date.now()}`,
+                            name: m?.name || `Comida ${mIdx + 1}`,
+                            time: m?.time || '',
+                            foods: rawOpt1.map((f: any) => mapRawFood(f, 1)),
+                            foodsOption2: rawOpt2.map((f: any) => mapRawFood(f, 2)),
+                        };
+                    });
                     setMeals(mappedMeals);
-                    if (mappedMeals.some((m: any) => m.foods?.length > 0)) {
+                    if (mappedMeals.some((m: any) => m.foods?.length > 0 || m.foodsOption2?.length > 0)) {
                         setShowMealPlanner(true);
                     }
                 }
@@ -616,7 +674,74 @@ export default function NutritionCalculatorScreen() {
 
     // Diet Builder Logic
     const addMealItem = () => {
-        setMeals(prev => [...(prev || []), { id: `meal-${Date.now()}`, name: '', foods: [] }]);
+        setMeals(prev => {
+            const current = prev || [];
+            if (current.length >= 8) {
+                Alert.alert('Límite alcanzado', 'El número máximo de tiempos de comida es 8.');
+                return current;
+            }
+            const idx = current.length;
+            const suggested = (DEFAULT_MEAL_NAMES[idx + 1] && DEFAULT_MEAL_NAMES[idx + 1][idx]) || `Comida ${idx + 1}`;
+            showToast.success(`Tiempo de comida "${suggested}" añadido`);
+            return [...current, { id: `meal-${Date.now()}`, name: suggested, time: '', foods: [], foodsOption2: [] }];
+        });
+    };
+
+    const setMealCount = (targetCount: number) => {
+        const clamped = Math.max(1, Math.min(8, targetCount));
+        const currentMeals = meals || [];
+        if (currentMeals.length === clamped) return;
+
+        if (currentMeals.length === 0) {
+            const names = DEFAULT_MEAL_NAMES[clamped] || Array.from({ length: clamped }, (_, i) => `Comida ${i + 1}`);
+            setMeals(names.map((name, i) => ({
+                id: `meal-${Date.now()}-${i}`,
+                name: name,
+                time: '',
+                foods: [],
+                foodsOption2: []
+            })));
+            showToast.info(`${clamped} tiempos de comida configurados`);
+        } else if (currentMeals.length < clamped) {
+            const suggested = DEFAULT_MEAL_NAMES[clamped] || [];
+            const result = [...currentMeals];
+            while (result.length < clamped) {
+                const idx = result.length;
+                result.push({
+                    id: `meal-${Date.now()}-${idx}`,
+                    name: suggested[idx] || `Comida ${idx + 1}`,
+                    time: '',
+                    foods: [],
+                    foodsOption2: []
+                });
+            }
+            setMeals(result);
+            showToast.info(`${clamped} tiempos de comida configurados`);
+        } else if (currentMeals.length > clamped) {
+            const hasFoodsInRemoved = currentMeals.slice(clamped).some(
+                m => (m.foods && m.foods.length > 0) || (m.foodsOption2 && m.foodsOption2.length > 0)
+            );
+            if (hasFoodsInRemoved) {
+                Alert.alert(
+                    'Reducir tiempos de comida',
+                    `Reducir a ${clamped} tiempos de comida eliminará las comidas adicionales que contienen alimentos. ¿Deseas continuar?`,
+                    [
+                        { text: 'Cancelar', style: 'cancel' },
+                        {
+                            text: 'Continuar',
+                            style: 'destructive',
+                            onPress: () => {
+                                setMeals(currentMeals.slice(0, clamped));
+                                showToast.info(`${clamped} tiempos de comida configurados`);
+                            }
+                        }
+                    ]
+                );
+                return;
+            }
+            setMeals(currentMeals.slice(0, clamped));
+            showToast.info(`${clamped} tiempos de comida configurados`);
+        }
     };
 
     const removeMealItem = (mealId: string) => {
@@ -628,8 +753,56 @@ export default function NutritionCalculatorScreen() {
         setMeals(prev => (prev || []).map(m => m && m.id === mealId ? { ...m, name: newName } : m));
     };
 
-    const openSearchForMeal = (mealId: string) => {
+    const updateMealTime = (mealId: string, newTime: string) => {
+        setMeals(prev => (prev || []).map(m => m && m.id === mealId ? { ...m, time: newTime } : m));
+    };
+
+    const copyOption1ToOption2 = (mealId: string) => {
+        setMeals(prev => (prev || []).map(m => {
+            if (m && m.id === mealId) {
+                const cloned = (m.foods || []).map(f => ({
+                    ...f,
+                    id: `copy_${Date.now()}_${Math.random()}`,
+                    option: 2
+                }));
+                return {
+                    ...m,
+                    foodsOption2: cloned
+                };
+            }
+            return m;
+        }));
+        setActiveMealOption(prev => ({ ...prev, [mealId]: 2 }));
+        showToast.success('Opción 1 copiada a Opción 2');
+    };
+
+    const clearOption2 = (mealId: string) => {
+        Alert.alert(
+            'Vaciar Opción 2',
+            '¿Deseas eliminar todos los alimentos de la Opción 2 de esta comida?',
+            [
+                { text: 'Cancelar', style: 'cancel' },
+                {
+                    text: 'Vaciar',
+                    style: 'destructive',
+                    onPress: () => {
+                        setMeals(prev => (prev || []).map(m => {
+                            if (m && m.id === mealId) {
+                                return { ...m, foodsOption2: [] };
+                            }
+                            return m;
+                        }));
+                        setActiveMealOption(prev => ({ ...prev, [mealId]: 1 }));
+                        showToast.info('Opción 2 vaciada');
+                    }
+                }
+            ]
+        );
+    };
+
+    const openSearchForMeal = (mealId: string, option: 1 | 2 = 1) => {
         setActiveMealId(mealId);
+        setActiveModalOption(option);
         setSelectedCategoryId('');
         setDbSearchQuery('');
         setSelectedDbFood(null);
@@ -804,26 +977,42 @@ export default function NutritionCalculatorScreen() {
             baseCarbs: portionBase ? portionBase.carbs : carbs,
             baseFat: portionBase ? portionBase.fat : fat,
             catalogFoodKey: selectedDbFood?.key,
+            option: activeModalOption,
         };
 
-        setMeals(prev => (prev || []).map(m => {
-            if (m && m.id === activeMealId) {
-                return { ...m, foods: [...((m && m.foods) || []), newFood] };
-            }
-            return m;
-        }));
+        setIsAddingFood(true);
 
-        Keyboard.dismiss();
-        setIsSearchModalOpen(false);
-        showToast.success('Alimento añadido a ' + mealName);
+        setTimeout(() => {
+            setMeals(prev => (prev || []).map(m => {
+                if (m && m.id === activeMealId) {
+                    if (activeModalOption === 2) {
+                        return { ...m, foodsOption2: [...((m && m.foodsOption2) || []), newFood] };
+                    } else {
+                        return { ...m, foods: [...((m && m.foods) || []), newFood] };
+                    }
+                }
+                return m;
+            }));
+
+            Keyboard.dismiss();
+            setIsAddingFood(false);
+            setIsSearchModalOpen(false);
+            showToast.success(`Alimento añadido a ${mealName} (Opción ${activeModalOption})`);
+        }, 200);
     };
 
-    const removeFoodFromMeal = (mealId: string, foodIndex: number) => {
+    const removeFoodFromMeal = (mealId: string, foodIndex: number, option: 1 | 2 = 1) => {
         setMeals(prev => (prev || []).map(m => {
             if (m && m.id === mealId) {
-                const newFoods = [...(m.foods || [])];
-                newFoods.splice(foodIndex, 1);
-                return { ...m, foods: newFoods };
+                if (option === 2) {
+                    const newFoods = [...(m.foodsOption2 || [])];
+                    newFoods.splice(foodIndex, 1);
+                    return { ...m, foodsOption2: newFoods };
+                } else {
+                    const newFoods = [...(m.foods || [])];
+                    newFoods.splice(foodIndex, 1);
+                    return { ...m, foods: newFoods };
+                }
             }
             return m;
         }));
@@ -848,11 +1037,11 @@ export default function NutritionCalculatorScreen() {
         ) || null;
     };
 
-    const updateFoodAmount = (mealId: string, foodIndex: number, newAmountText: string) => {
+    const updateFoodAmount = (mealId: string, foodIndex: number, newAmountText: string, option: 1 | 2 = 1) => {
         setMeals(prev => (prev || []).map(m => {
             if (m && m.id === mealId) {
-                const newFoods = [...(m.foods || [])];
-                const currentFood = newFoods[foodIndex];
+                const targetList = option === 2 ? [...(m.foodsOption2 || [])] : [...(m.foods || [])];
+                const currentFood = targetList[foodIndex];
                 if (!currentFood) return m;
 
                 const val = parseQuantity(newAmountText);
@@ -864,7 +1053,7 @@ export default function NutritionCalculatorScreen() {
                 const bCarb = currentFood.baseCarbs !== undefined ? currentFood.baseCarbs : currentFood.carbs;
                 const bFat = currentFood.baseFat !== undefined ? currentFood.baseFat : currentFood.fat;
 
-                newFoods[foodIndex] = {
+                targetList[foodIndex] = {
                     ...currentFood,
                     calories: Math.round(bCal * ratio * 10) / 10,
                     protein: Math.round(bProt * ratio * 10) / 10,
@@ -874,16 +1063,16 @@ export default function NutritionCalculatorScreen() {
                     amountText: newAmountText,
                     servingSize: `${newAmountText || '0'} ${currentFood.unit || 'g'}`,
                 };
-                return { ...m, foods: newFoods };
+                return option === 2 ? { ...m, foodsOption2: targetList } : { ...m, foods: targetList };
             }
             return m;
         }));
     };
 
-    const toggleFoodUnit = (mealId: string, foodIndex: number) => {
+    const toggleFoodUnit = (mealId: string, foodIndex: number, option: 1 | 2 = 1) => {
         setMeals(prev => (prev || []).map(m => {
             if (m && m.id === mealId) {
-                const newFoods = [...(m.foods || [])];
+                const newFoods = option === 2 ? [...(m.foodsOption2 || [])] : [...(m.foods || [])];
                 const currentFood = newFoods[foodIndex];
                 if (!currentFood) return m;
 
@@ -927,7 +1116,7 @@ export default function NutritionCalculatorScreen() {
                             carbs: Math.round(portionInfo.carbs * ratio * 10) / 10,
                             fat: Math.round(portionInfo.fat * ratio * 10) / 10,
                         };
-                        return { ...m, foods: newFoods };
+                        return option === 2 ? { ...m, foodsOption2: newFoods } : { ...m, foods: newFoods };
                     }
                 }
 
@@ -971,7 +1160,7 @@ export default function NutritionCalculatorScreen() {
                     carbs: nextCarb,
                     fat: nextFat,
                 };
-                return { ...m, foods: newFoods };
+                return option === 2 ? { ...m, foodsOption2: newFoods } : { ...m, foods: newFoods };
             }
             return m;
         }));
@@ -986,17 +1175,51 @@ export default function NutritionCalculatorScreen() {
         const executeSave = async (notifyWhatsApp = false) => {
             setIsSaving(true);
             try {
+                const formattedMeals = (meals || []).map((m) => {
+                    const opt1 = (m.foods || []).map(f => ({
+                        fatsecret_food_id: f.id,
+                        name: f.name,
+                        serving_size: f.amountText || f.servingSize,
+                        serving_unit: f.unit || 'g',
+                        calories: f.calories,
+                        protein: f.protein,
+                        carbs: f.carbs,
+                        fat: f.fat,
+                        option: 1,
+                    }));
+                    const opt2 = (m.foodsOption2 || []).map(f => ({
+                        fatsecret_food_id: f.id,
+                        name: f.name,
+                        serving_size: f.amountText || f.servingSize,
+                        serving_unit: f.unit || 'g',
+                        calories: f.calories,
+                        protein: f.protein,
+                        carbs: f.carbs,
+                        fat: f.fat,
+                        option: 2,
+                    }));
+
+                    return {
+                        id: m.id,
+                        name: m.name || 'Comida',
+                        time: m.time || null,
+                        foods: opt1,
+                        foods_option_1: opt1,
+                        foods_option_2: opt2,
+                    };
+                });
+
                 const planData = {
-                    client_id: id ? safeInt(id) : undefined,
+                    client_id: (id && id !== 'template') ? safeInt(id) : undefined,
                     name: `Plan Nutricional - ${objective}`,
                     description: `${notes.trim() ? notes.trim() + '\n\n' : ''}Objetivo: ${objective} | TDEE: ${tdee} kcal | Meta: ${targetCalories} kcal`,
-                    gender: gender,
+                    gender: String(gender || 'Hombre'),
                     weight: safeFloat(weight),
                     height: safeFloat(height),
                     age: safeInt(age),
-                    activity_level: safeFloat(activityLevel),
-                    formula: formula,
-                    objective: objective,
+                    activity_level: String(activityLevel || '1.2'),
+                    formula: String(formula || 'mifflin'),
+                    objective: String(objective || 'Mantenimiento'),
                     caloric_adjustment: safeFloat(caloricAdjustment),
                     tdee: tdee,
                     target_calories: targetCalories,
@@ -1007,7 +1230,8 @@ export default function NutritionCalculatorScreen() {
                     carb_grams: safeFloat(macros.carbGrams),
                     notes: notes.trim(),
                     additional_comments: additionalComments.trim(),
-                    meals_data: JSON.stringify(meals || []),
+                    meals: formattedMeals,
+                    meals_data: JSON.stringify(formattedMeals),
                     date: new Date().toISOString().split('T')[0]
                 };
 
@@ -1092,6 +1316,24 @@ export default function NutritionCalculatorScreen() {
             fat: safeFloat(acc.fat),
         };
     }, { calories: 0, protein: 0, carbs: 0, fat: 0 });
+
+    const hasAnyOpt2 = (meals || []).some(m => (m?.foodsOption2 || []).length > 0);
+    const totalAccumulatedOpt2 = hasAnyOpt2 ? (meals || []).reduce((acc, meal) => {
+        ((meal && meal.foodsOption2) || []).forEach(f => {
+            if (!f) return;
+            const mult = safeFloat(f.amountMultiplier, 1);
+            acc.calories += safeFloat(f.calories) * mult;
+            acc.protein += safeFloat(f.protein) * mult;
+            acc.carbs += safeFloat(f.carbs) * mult;
+            acc.fat += safeFloat(f.fat) * mult;
+        });
+        return {
+            calories: safeFloat(acc.calories),
+            protein: safeFloat(acc.protein),
+            carbs: safeFloat(acc.carbs),
+            fat: safeFloat(acc.fat),
+        };
+    }, { calories: 0, protein: 0, carbs: 0, fat: 0 }) : null;
 
     const getStateBadgeColors = (stateStr?: string) => {
         const norm = normalizeText(stateStr);
@@ -1313,9 +1555,19 @@ export default function NutritionCalculatorScreen() {
                     </View>
 
                     {/* Calcular Button */}
-                    <TouchableOpacity style={styles.calculateBtn} onPress={calculateRequirements}>
-                        <Calculator size={18} color="#0B132B" />
-                        <Text style={styles.calculateBtnText}>Calcular Requerimientos</Text>
+                    <TouchableOpacity
+                        style={[styles.calculateBtn, isCalculating && { opacity: 0.7 }]}
+                        onPress={calculateRequirements}
+                        disabled={isCalculating}
+                    >
+                        {isCalculating ? (
+                            <ActivityIndicator size="small" color="#0B132B" />
+                        ) : (
+                            <>
+                                <Calculator size={18} color="#0B132B" />
+                                <Text style={styles.calculateBtnText}>Calcular Requerimientos</Text>
+                            </>
+                        )}
                     </TouchableOpacity>
                 </View>
 
@@ -1535,28 +1787,100 @@ export default function NutritionCalculatorScreen() {
                             <Text style={[styles.accValue, { color: '#38BDF8' }]}>{totalAccumulated.fat.toFixed(1)}g</Text>
                         </View>
                     </View>
+                    {totalAccumulatedOpt2 && (
+                        <View style={{ marginTop: 10, paddingTop: 8, borderTopWidth: 1, borderTopColor: colors.border, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
+                            <Text style={{ fontSize: 11, fontWeight: '700', color: '#A855F7' }}>Opción 2 Total:</Text>
+                            <Text style={{ fontSize: 11, color: colors.textMuted, fontWeight: '600' }}>
+                                {totalAccumulatedOpt2.calories.toFixed(0)} kcal • P: {totalAccumulatedOpt2.protein.toFixed(1)}g • C: {totalAccumulatedOpt2.carbs.toFixed(1)}g • G: {totalAccumulatedOpt2.fat.toFixed(1)}g
+                            </Text>
+                        </View>
+                    )}
+                </View>
+
+                {/* Selector de Cantidad de Tiempos de Comida */}
+                <View style={styles.mealCountContainer}>
+                    <View style={styles.mealCountHeader}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                            <Utensils size={16} color="#38BDF8" />
+                            <Text style={styles.mealCountLabel}>Tiempos de Comida:</Text>
+                        </View>
+                        <TouchableOpacity style={styles.addMealQuickBtn} onPress={addMealItem}>
+                            <Plus size={14} color="#FFFFFF" />
+                            <Text style={styles.addMealQuickBtnText}>+ Tiempo</Text>
+                        </TouchableOpacity>
+                    </View>
+                    <View style={styles.quickMealButtonsRow}>
+                        {[1, 2, 3, 4, 5, 6, 7, 8].map((cnt) => {
+                            const isSelected = (meals || []).length === cnt;
+                            return (
+                                <TouchableOpacity
+                                    key={cnt}
+                                    style={[
+                                        styles.quickMealBtn,
+                                        isSelected && styles.quickMealBtnActive
+                                    ]}
+                                    onPress={() => setMealCount(cnt)}
+                                >
+                                    <Text style={[
+                                        styles.quickMealBtnText,
+                                        isSelected && styles.quickMealBtnTextActive
+                                    ]}>
+                                        {cnt}
+                                    </Text>
+                                </TouchableOpacity>
+                            );
+                        })}
+                    </View>
                 </View>
 
                 {/* Meals List */}
-                {meals.map((meal) => {
-                    const mealCals = (meal?.foods || []).reduce(
-                        (acc, f) => acc + ((Number(f.calories) || 0) * (isNaN(f.amountMultiplier as any) ? 1 : (f.amountMultiplier || 1))),
-                        0
-                    );
+                {meals.map((meal, mealIdx) => {
+                    const activeOpt = activeMealOption[meal.id] || 1;
+                    const opt1Foods = meal.foods || [];
+                    const opt2Foods = meal.foodsOption2 || [];
+                    const activeFoods = activeOpt === 2 ? opt2Foods : opt1Foods;
+
+                    const opt1Totals = getOptionTotals(opt1Foods);
+                    const opt2Totals = getOptionTotals(opt2Foods);
+
+                    const hasOpt1 = opt1Foods.length > 0;
+                    const hasOpt2 = opt2Foods.length > 0;
+
+                    const diffCals = calcDiffPercent(opt1Totals.calories, opt2Totals.calories);
+                    const diffProt = calcDiffPercent(opt1Totals.protein, opt2Totals.protein);
+                    const diffCarbs = calcDiffPercent(opt1Totals.carbs, opt2Totals.carbs);
+                    const diffFat = calcDiffPercent(opt1Totals.fat, opt2Totals.fat);
+                    const isEquivalent = diffCals <= 10 && diffProt <= 10 && diffCarbs <= 10 && diffFat <= 10;
 
                     return (
                         <View key={meal.id} style={styles.card}>
+                            {/* Cabecera del Tiempo de Comida: Nombre + Hora + Eliminar */}
                             <View style={styles.mealCardHeader}>
-                                <TextInput
-                                    style={styles.mealNameInput}
-                                    value={meal.name}
-                                    onChangeText={(val) => renameMealItem(meal.id, val)}
-                                    placeholder="Nombre de la comida..."
-                                    placeholderTextColor="#64748B"
-                                />
+                                <View style={{ flex: 1, marginRight: 8 }}>
+                                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                                        <View style={styles.mealBadgeNumber}>
+                                            <Text style={styles.mealBadgeNumberText}>#{mealIdx + 1}</Text>
+                                        </View>
+                                        <TextInput
+                                            style={styles.mealNameInput}
+                                            value={meal.name}
+                                            onChangeText={(val) => renameMealItem(meal.id, val)}
+                                            placeholder="Nombre de la comida..."
+                                            placeholderTextColor="#64748B"
+                                        />
+                                    </View>
+                                </View>
                                 <View style={styles.mealHeaderRight}>
-                                    <View style={styles.mealSubtotals}>
-                                        <Text style={styles.mealSubText}>{mealCals.toFixed(0)} kcal</Text>
+                                    <View style={styles.mealTimeWrapper}>
+                                        <Clock size={12} color="#64748B" />
+                                        <TextInput
+                                            style={styles.mealTimeInput}
+                                            value={meal.time || ''}
+                                            onChangeText={(val) => updateMealTime(meal.id, val)}
+                                            placeholder="08:00"
+                                            placeholderTextColor="#64748B"
+                                            maxLength={5}
+                                        />
                                     </View>
                                     <TouchableOpacity onPress={() => removeMealItem(meal.id)} style={styles.removeMealBtn}>
                                         <Trash2 size={16} color="#EF4444" />
@@ -1564,9 +1888,74 @@ export default function NutritionCalculatorScreen() {
                                 </View>
                             </View>
 
-                            {(meal?.foods && meal.foods.length > 0) ? (
+                            {/* Selector de Menús: Opción 1 vs Opción 2 */}
+                            <View style={styles.optionSwitchRow}>
+                                <TouchableOpacity
+                                    style={[
+                                        styles.optionTabBtn,
+                                        activeOpt === 1 && styles.optionTabBtnActive1
+                                    ]}
+                                    onPress={() => setActiveMealOption(prev => ({ ...prev, [meal.id]: 1 }))}
+                                    activeOpacity={0.8}
+                                >
+                                    <Text style={[
+                                        styles.optionTabTitle,
+                                        activeOpt === 1 && styles.optionTabTitleActive1
+                                    ]}>
+                                        Opción 1
+                                    </Text>
+                                    <View style={[
+                                        styles.optionMacroPill,
+                                        activeOpt === 1 && styles.optionMacroPillActive1
+                                    ]}>
+                                        <Text style={[
+                                            styles.optionMacroPillText,
+                                            activeOpt === 1 && styles.optionMacroPillTextActive1
+                                        ]}>
+                                            {opt1Totals.calories.toFixed(0)} kcal • {opt1Totals.protein.toFixed(0)}g P
+                                        </Text>
+                                    </View>
+                                </TouchableOpacity>
+
+                                <TouchableOpacity
+                                    style={[
+                                        styles.optionTabBtn,
+                                        activeOpt === 2 && styles.optionTabBtnActive2
+                                    ]}
+                                    onPress={() => setActiveMealOption(prev => ({ ...prev, [meal.id]: 2 }))}
+                                    activeOpacity={0.8}
+                                >
+                                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                                        <Text style={[
+                                            styles.optionTabTitle,
+                                            activeOpt === 2 && styles.optionTabTitleActive2
+                                        ]}>
+                                            Opción 2
+                                        </Text>
+                                        {!hasOpt2 && (
+                                            <Text style={[styles.optionTabOptionalText, activeOpt === 2 && styles.optionTabOptionalTextActive2]}>
+                                                (Opcional)
+                                            </Text>
+                                        )}
+                                    </View>
+                                    <View style={[
+                                        styles.optionMacroPill,
+                                        activeOpt === 2 && styles.optionMacroPillActive2
+                                    ]}>
+                                        <Text style={[
+                                            styles.optionMacroPillText,
+                                            activeOpt === 2 && styles.optionMacroPillTextActive2
+                                        ]}>
+                                            {hasOpt2 ? `${opt2Totals.calories.toFixed(0)} kcal • ${opt2Totals.protein.toFixed(0)}g P` : 'Sin asignar'}
+                                        </Text>
+                                    </View>
+                                </TouchableOpacity>
+                            </View>
+
+                            {/* Lista de Alimentos de la Opción Activa */}
+                            {activeFoods.length > 0 ? (
                                 <View style={styles.foodList}>
-                                    {meal.foods.map((food, idx) => {
+                                    {activeFoods.map((food, idx) => {
                                         const mult = isNaN(food.amountMultiplier as any) ? 1 : (food.amountMultiplier || 1);
                                         const pVal = ((food.protein || 0) * mult).toFixed(1);
                                         const cVal = ((food.carbs || 0) * mult).toFixed(1);
@@ -1574,7 +1963,7 @@ export default function NutritionCalculatorScreen() {
                                         const calVal = ((food.calories || 0) * mult).toFixed(0);
 
                                         return (
-                                            <View key={idx} style={styles.foodRow}>
+                                            <View key={food.id || idx} style={styles.foodRow}>
                                                 <View style={{ flex: 1, paddingRight: 8 }}>
                                                     <Text style={styles.foodName}>{food.name}</Text>
                                                     <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 6 }}>
@@ -1582,11 +1971,11 @@ export default function NutritionCalculatorScreen() {
                                                             style={styles.gramsInput}
                                                             keyboardType="numbers-and-punctuation"
                                                             value={String(food.amountText != null ? food.amountText : 100)}
-                                                            onChangeText={(val) => updateFoodAmount(meal.id, idx, val)}
+                                                            onChangeText={(val) => updateFoodAmount(meal.id, idx, val, activeOpt)}
                                                             placeholder="Cant."
                                                             placeholderTextColor="#64748B"
                                                         />
-                                                        <TouchableOpacity onPress={() => toggleFoodUnit(meal.id, idx)} style={styles.unitToggle}>
+                                                        <TouchableOpacity onPress={() => toggleFoodUnit(meal.id, idx, activeOpt)} style={styles.unitToggle}>
                                                             <Text style={styles.gramsLabel}>{getShortUnitLabel(food.unit)}</Text>
                                                         </TouchableOpacity>
                                                         <Text style={styles.foodCalBadge}>{calVal} kcal</Text>
@@ -1606,7 +1995,7 @@ export default function NutritionCalculatorScreen() {
                                                         <Text style={styles.macroPillValue}>{fVal}</Text>
                                                     </View>
                                                 </View>
-                                                <TouchableOpacity style={styles.deleteFoodBtn} onPress={() => removeFoodFromMeal(meal.id, idx)}>
+                                                <TouchableOpacity style={styles.deleteFoodBtn} onPress={() => removeFoodFromMeal(meal.id, idx, activeOpt)}>
                                                     <X size={16} color="#EF4444" />
                                                 </TouchableOpacity>
                                             </View>
@@ -1615,10 +2004,66 @@ export default function NutritionCalculatorScreen() {
                                 </View>
                             ) : null}
 
-                            <TouchableOpacity style={styles.addFoodBtn} onPress={() => openSearchForMeal(meal.id)}>
-                                <Plus size={16} color={colors.primary} />
-                                <Text style={styles.addFoodText}>Añadir Alimento</Text>
+                            {/* Botón Añadir Alimento a Opción Activa */}
+                            <TouchableOpacity
+                                style={[
+                                    styles.addFoodBtn,
+                                    activeOpt === 2 && styles.addFoodBtnOpt2
+                                ]}
+                                onPress={() => openSearchForMeal(meal.id, activeOpt)}
+                            >
+                                <Plus size={16} color={activeOpt === 2 ? '#A855F7' : colors.primary} />
+                                <Text style={[
+                                    styles.addFoodText,
+                                    activeOpt === 2 && { color: '#A855F7' }
+                                ]}>
+                                    Añadir Alimento a Opción {activeOpt}
+                                </Text>
                             </TouchableOpacity>
+
+                            {/* Comparador de Equivalencia o Copiar Opción 1 */}
+                            {hasOpt1 && hasOpt2 ? (
+                                <View style={[
+                                    styles.comparisonBox,
+                                    isEquivalent ? styles.comparisonSuccess : styles.comparisonWarning
+                                ]}>
+                                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
+                                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 }}>
+                                            <Text style={{ fontSize: 13 }}>{isEquivalent ? '✅' : '⚠️'}</Text>
+                                            <Text style={[
+                                                styles.comparisonTitle,
+                                                isEquivalent ? { color: '#10B981' } : { color: '#F59E0B' }
+                                            ]}>
+                                                {isEquivalent
+                                                    ? 'Menús Equivalentes (cumplen regla ≤ 10%)'
+                                                    : 'Variación > 10% entre opciones'}
+                                            </Text>
+                                        </View>
+                                        <TouchableOpacity onPress={() => clearOption2(meal.id)}>
+                                            <Text style={{ fontSize: 11, color: '#EF4444', fontWeight: '600' }}>Vaciar Opción 2</Text>
+                                        </TouchableOpacity>
+                                    </View>
+                                    <Text style={[
+                                        styles.comparisonSubtitle,
+                                        isEquivalent ? { color: '#059669' } : { color: '#D97706' }
+                                    ]}>
+                                        Δ Kcal: {diffCals}% • Δ Pro: {diffProt}% • Δ Car: {diffCarbs}% • Δ Gra: {diffFat}%
+                                    </Text>
+                                </View>
+                            ) : hasOpt1 && !hasOpt2 ? (
+                                <View style={styles.copyOptBox}>
+                                    <Text style={styles.copyOptText}>
+                                        La Opción 2 es opcional. Puedes añadir alimentos alternativos o duplicar la Opción 1.
+                                    </Text>
+                                    <TouchableOpacity
+                                        style={styles.copyOptBtn}
+                                        onPress={() => copyOption1ToOption2(meal.id)}
+                                    >
+                                        <Copy size={13} color="#38BDF8" style={{ marginRight: 4 }} />
+                                        <Text style={styles.copyOptBtnText}>Copiar Opción 1 a Opción 2</Text>
+                                    </TouchableOpacity>
+                                </View>
+                            ) : null}
                         </View>
                     );
                 })}
@@ -1626,7 +2071,7 @@ export default function NutritionCalculatorScreen() {
                 {/* Add Meal Time Button */}
                 <TouchableOpacity style={styles.addMealTimeBtn} onPress={addMealItem}>
                     <Plus size={16} color={colors.primary} />
-                    <Text style={styles.addMealTimeBtnText}>Añadir tiempo de comida</Text>
+                    <Text style={styles.addMealTimeBtnText}>+ Añadir otro tiempo de comida</Text>
                 </TouchableOpacity>
 
                 {/* Indicaciones y Comentarios Card */}
@@ -1696,7 +2141,14 @@ export default function NutritionCalculatorScreen() {
                                 <BookOpen size={20} color={mode === 'dark' ? '#60A5FA' : '#2563EB'} />
                             </View>
                             <View style={{ flex: 1 }}>
-                                <Text style={styles.modalTitle}>Añadir Alimento al Tiempo de Comida</Text>
+                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                                    <Text style={styles.modalTitle}>Añadir Alimento</Text>
+                                    <View style={[styles.modalOptionBadge, activeModalOption === 2 && styles.modalOptionBadge2]}>
+                                        <Text style={[styles.modalOptionBadgeText, activeModalOption === 2 && styles.modalOptionBadgeText2]}>
+                                            Opción {activeModalOption}
+                                        </Text>
+                                    </View>
+                                </View>
                                 <Text style={styles.modalSubtitle}>
                                     Consulta el catálogo nutricional por categoría o nombre y calcula sus macros automáticamente
                                 </Text>
@@ -2121,9 +2573,25 @@ export default function NutritionCalculatorScreen() {
                             <TouchableOpacity style={styles.modalCancelBtn} onPress={() => setIsSearchModalOpen(false)}>
                                 <Text style={styles.modalCancelBtnText}>Cancelar</Text>
                             </TouchableOpacity>
-                            <TouchableOpacity style={styles.modalSubmitBtn} onPress={handleAddFoodSubmit}>
-                                <Plus size={18} color={mode === 'dark' ? '#000000' : '#FFFFFF'} />
-                                <Text style={styles.modalSubmitBtnText}>Añadir a la Comida</Text>
+                            <TouchableOpacity
+                                style={[
+                                    styles.modalSubmitBtn,
+                                    activeModalOption === 2 && styles.modalSubmitBtnOpt2,
+                                    isAddingFood && { opacity: 0.7 }
+                                ]}
+                                onPress={handleAddFoodSubmit}
+                                disabled={isAddingFood}
+                            >
+                                {isAddingFood ? (
+                                    <ActivityIndicator size="small" color="#FFFFFF" />
+                                ) : (
+                                    <>
+                                        <Plus size={18} color={activeModalOption === 2 ? '#FFFFFF' : (mode === 'dark' ? '#000000' : '#FFFFFF')} />
+                                        <Text style={[styles.modalSubmitBtnText, activeModalOption === 2 && { color: '#FFFFFF' }]}>
+                                            Añadir a Opción {activeModalOption}
+                                        </Text>
+                                    </>
+                                )}
                             </TouchableOpacity>
                         </View>
                     </ScrollView>
@@ -3468,5 +3936,285 @@ const getStyles = (colors: any, mode: 'dark' | 'light', isWide: boolean) => Styl
         color: mode === 'dark' ? '#000000' : '#FFFFFF',
         fontSize: 15,
         fontWeight: '800',
+    },
+    modalSubmitBtnOpt2: {
+        backgroundColor: '#9333EA',
+    },
+    modalOptionBadge: {
+        paddingHorizontal: 8,
+        paddingVertical: 2,
+        borderRadius: 6,
+        backgroundColor: colors.primary + '20',
+        borderWidth: 1,
+        borderColor: colors.primary + '50',
+    },
+    modalOptionBadge2: {
+        backgroundColor: 'rgba(168, 85, 247, 0.2)',
+        borderColor: 'rgba(168, 85, 247, 0.5)',
+    },
+    modalOptionBadgeText: {
+        fontSize: 11,
+        fontWeight: '800',
+        color: colors.primary,
+    },
+    modalOptionBadgeText2: {
+        color: '#A855F7',
+    },
+
+    // Meal count & quick buttons
+    mealCountContainer: {
+        marginBottom: 16,
+        backgroundColor: mode === 'dark' ? 'rgba(30, 41, 59, 0.7)' : '#F8FAFC',
+        borderRadius: 14,
+        padding: 12,
+        borderWidth: 1,
+        borderColor: colors.border,
+    },
+    mealCountHeader: {
+        flexDirection: 'row',
+        justifyContent: 'space-between',
+        alignItems: 'center',
+        marginBottom: 10,
+    },
+    mealCountLabel: {
+        fontSize: 13,
+        fontWeight: '700',
+        color: colors.textMuted,
+        textTransform: 'uppercase',
+        letterSpacing: 0.5,
+    },
+    addMealQuickBtn: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 4,
+        backgroundColor: colors.primary + '18',
+        paddingHorizontal: 10,
+        paddingVertical: 5,
+        borderRadius: 8,
+        borderWidth: 1,
+        borderColor: colors.primary + '40',
+    },
+    addMealQuickBtnText: {
+        fontSize: 12,
+        fontWeight: '700',
+        color: colors.primary,
+    },
+    quickMealButtonsRow: {
+        flexDirection: 'row',
+        gap: 8,
+    },
+    quickMealBtn: {
+        flex: 1,
+        paddingVertical: 9,
+        borderRadius: 10,
+        backgroundColor: mode === 'dark' ? colors.surfaceLight : '#FFFFFF',
+        alignItems: 'center',
+        justifyContent: 'center',
+        borderWidth: 1,
+        borderColor: colors.border,
+    },
+    quickMealBtnActive: {
+        backgroundColor: colors.primary,
+        borderColor: colors.primary,
+    },
+    quickMealBtnText: {
+        fontSize: 14,
+        fontWeight: '700',
+        color: colors.text,
+    },
+    quickMealBtnTextActive: {
+        color: mode === 'dark' ? '#000000' : '#FFFFFF',
+    },
+
+    // Meal item badges & time
+    mealBadgeNumber: {
+        width: 24,
+        height: 24,
+        borderRadius: 12,
+        backgroundColor: colors.primary + '25',
+        justifyContent: 'center',
+        alignItems: 'center',
+    },
+    mealBadgeNumberText: {
+        fontSize: 12,
+        fontWeight: '800',
+        color: colors.primary,
+    },
+    mealTimeWrapper: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 4,
+        backgroundColor: mode === 'dark' ? 'rgba(15, 23, 42, 0.6)' : '#F1F5F9',
+        paddingHorizontal: 8,
+        paddingVertical: 4,
+        borderRadius: 8,
+        borderWidth: 1,
+        borderColor: colors.border,
+    },
+    mealTimeInput: {
+        fontSize: 12,
+        fontWeight: '600',
+        color: colors.text,
+        padding: 0,
+        minWidth: 42,
+        textAlign: 'center',
+    },
+
+    // Options Switch & Badges
+    optionSwitchRow: {
+        flexDirection: 'row',
+        gap: 6,
+        marginHorizontal: 12,
+        marginTop: 10,
+        marginBottom: 8,
+        padding: 4,
+        borderRadius: 12,
+        backgroundColor: mode === 'dark' ? 'rgba(15, 23, 42, 0.6)' : '#F1F5F9',
+        borderWidth: 1,
+        borderColor: colors.border,
+    },
+    optionTabBtn: {
+        flex: 1,
+        alignItems: 'center',
+        justifyContent: 'center',
+        paddingVertical: 7,
+        paddingHorizontal: 6,
+        borderRadius: 9,
+        borderWidth: 1.5,
+        borderColor: 'transparent',
+        minHeight: 48,
+    },
+    optionTabBtnActive1: {
+        backgroundColor: mode === 'dark' ? colors.surface : '#FFFFFF',
+        borderColor: colors.primary,
+        shadowColor: '#000',
+        shadowOffset: { width: 0, height: 1 },
+        shadowOpacity: 0.1,
+        shadowRadius: 2,
+        elevation: 2,
+    },
+    optionTabBtnActive2: {
+        backgroundColor: mode === 'dark' ? colors.surface : '#FFFFFF',
+        borderColor: '#A855F7',
+        shadowColor: '#000',
+        shadowOffset: { width: 0, height: 1 },
+        shadowOpacity: 0.1,
+        shadowRadius: 2,
+        elevation: 2,
+    },
+    optionTabTitle: {
+        fontSize: 13,
+        fontWeight: '700',
+        color: colors.textMuted,
+        marginBottom: 2,
+    },
+    optionTabTitleActive1: {
+        color: colors.primary,
+        fontWeight: '800',
+    },
+    optionTabTitleActive2: {
+        color: '#A855F7',
+        fontWeight: '800',
+    },
+    optionTabOptionalText: {
+        fontSize: 10,
+        color: colors.textMuted,
+        fontWeight: '500',
+        marginBottom: 2,
+    },
+    optionTabOptionalTextActive2: {
+        color: '#C084FC',
+    },
+    optionMacroPill: {
+        paddingHorizontal: 6,
+        paddingVertical: 2,
+        borderRadius: 6,
+        backgroundColor: mode === 'dark' ? 'rgba(255, 255, 255, 0.05)' : 'rgba(0, 0, 0, 0.04)',
+    },
+    optionMacroPillActive1: {
+        backgroundColor: colors.primary + '20',
+    },
+    optionMacroPillActive2: {
+        backgroundColor: 'rgba(168, 85, 247, 0.2)',
+    },
+    optionMacroPillText: {
+        fontSize: 11,
+        fontWeight: '600',
+        color: colors.textMuted,
+    },
+    optionMacroPillTextActive1: {
+        color: colors.primary,
+        fontWeight: '700',
+    },
+    optionMacroPillTextActive2: {
+        color: '#A855F7',
+        fontWeight: '700',
+    },
+
+    // Copy & Clear Option 2
+    copyOptBox: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        marginHorizontal: 12,
+        marginBottom: 8,
+        padding: 10,
+        borderRadius: 10,
+        backgroundColor: mode === 'dark' ? 'rgba(30, 41, 59, 0.5)' : '#F8FAFC',
+        borderWidth: 1,
+        borderColor: colors.border,
+    },
+    copyOptText: {
+        fontSize: 12,
+        color: colors.textMuted,
+        flex: 1,
+        marginRight: 8,
+    },
+    copyOptBtn: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 4,
+        paddingHorizontal: 10,
+        paddingVertical: 6,
+        borderRadius: 8,
+        backgroundColor: 'rgba(168, 85, 247, 0.15)',
+        borderWidth: 1,
+        borderColor: 'rgba(168, 85, 247, 0.4)',
+    },
+    copyOptBtnText: {
+        fontSize: 12,
+        fontWeight: '700',
+        color: '#A855F7',
+    },
+    addFoodBtnOpt2: {
+        backgroundColor: 'rgba(168, 85, 247, 0.1)',
+        borderColor: 'rgba(168, 85, 247, 0.3)',
+    },
+
+    // Comparison Box
+    comparisonBox: {
+        marginHorizontal: 12,
+        marginTop: 8,
+        marginBottom: 12,
+        padding: 10,
+        borderRadius: 10,
+        borderWidth: 1,
+    },
+    comparisonSuccess: {
+        backgroundColor: mode === 'dark' ? 'rgba(16, 185, 129, 0.1)' : '#ECFDF5',
+        borderColor: mode === 'dark' ? 'rgba(16, 185, 129, 0.3)' : '#A7F3D0',
+    },
+    comparisonWarning: {
+        backgroundColor: mode === 'dark' ? 'rgba(245, 158, 11, 0.1)' : '#FFFBEB',
+        borderColor: mode === 'dark' ? 'rgba(245, 158, 11, 0.3)' : '#FDE68A',
+    },
+    comparisonTitle: {
+        fontSize: 12,
+        fontWeight: '700',
+        marginBottom: 2,
+    },
+    comparisonSubtitle: {
+        fontSize: 11,
+        color: colors.textMuted,
     },
 });

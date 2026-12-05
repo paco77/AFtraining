@@ -54,9 +54,10 @@ import {
     Trash2,
     User,
     Users,
-    X
+    X,
+    Zap
 } from 'lucide-react-native';
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
     ActivityIndicator,
     Alert,
@@ -256,11 +257,16 @@ const PlanCard = ({
             return;
         }
 
+        const parseSafe = (val: string) => {
+            const n = Number(String(val ?? '').trim().replace(',', '.'));
+            return Number.isFinite(n) ? n : 0;
+        };
+
         const exercises: ExerciseLog[] = day.exercises.map((pe) => ({
             exerciseId: pe.id!,
             setLogs: (logData[pe.exercise.id] || []).map((s) => ({
-                reps: Number(s.reps) || 0,
-                weight: Number(s.weight) || 0,
+                reps: Math.max(0, Math.round(parseSafe(s.reps))),
+                weight: Math.max(0, Math.round(parseSafe(s.weight) * 100) / 100),
             })),
         }));
         const newSession: SessionLog = {
@@ -279,6 +285,11 @@ const PlanCard = ({
             setLogData(initEmptyForm(day)); // Reset form after saving
             setSessionComment(''); // Clear comment after saving
             setJustSaved(true);
+        } catch (error: any) {
+            console.error('Error al guardar registro en plan:', error);
+            if (!error?.toastShown) {
+                showToast.error(error?.message || 'Error al guardar la sesión de entrenamiento');
+            }
         } finally {
             setIsSaving(false);
         }
@@ -442,7 +453,7 @@ const PlanCard = ({
                                                 {day.exercises.map((pe, idx) => (
                                                     <Text key={pe.exercise.id} style={styles.dayExerciseText} numberOfLines={1}>
                                                         {idx + 1}. {pe.exercise.name}
-                                                        <Text style={styles.setsRepsInline}> · {pe.sets}×{pe.minReps}-{pe.maxReps}</Text>
+                                                        <Text style={styles.setsRepsInline}> · {pe.sets}×{pe.minReps}-{pe.maxReps}{pe.rir !== undefined && pe.rir !== null && pe.rir !== '' ? ` · RIR ${pe.rir}` : ''}</Text>
                                                     </Text>
                                                 ))}
                                             </View>
@@ -591,7 +602,7 @@ const PlanCard = ({
                                                                 {pe.exercise.name}
                                                             </Text>
                                                             <Text style={styles.logExercisePlan}>
-                                                                Plan: {pe.sets} series × {pe.minReps}-{pe.maxReps} reps
+                                                                Plan: {pe.sets} series × {pe.minReps}-{pe.maxReps} reps{pe.rir !== undefined && pe.rir !== null && pe.rir !== '' ? ` · RIR ${pe.rir}` : ''}
                                                             </Text>
                                                             {pe.instruction ? (
                                                                 <Text style={styles.logExerciseInstruction}>
@@ -599,18 +610,38 @@ const PlanCard = ({
                                                                 </Text>
                                                             ) : null}
 
-                                                            {/* Preview de Video del ejercicio en el plan */}
-                                                            {(pe.videoUrl || pe.exercise.videoUrl) ? (
-                                                                (() => {
-                                                                    const vUrl = pe.videoUrl || pe.exercise.videoUrl!;
-                                                                    return isExternalVideoLink(vUrl) ? (
-                                                                        <ExternalVideoCard
-                                                                            url={vUrl}
-                                                                            style={{ width: '100%', height: 160, borderRadius: 12, marginTop: 10 }}
-                                                                        />
-                                                                    ) : null;
-                                                                })()
-                                                            ) : null}
+                                                            {/* Preview de GIF y/o Link externo del ejercicio en el plan */}
+                                                            {(() => {
+                                                                const baseRaw = (pe.exercise.videoUrl || '').trim();
+                                                                const plannedRaw = (pe.videoUrl || '').trim();
+                                                                const gifUri = baseRaw && !isExternalVideoLink(baseRaw)
+                                                                    ? (baseRaw.startsWith('http') ? baseRaw : `${API_HOST}${baseRaw.startsWith('/') ? '' : '/'}${baseRaw}`)
+                                                                    : null;
+                                                                const extUrl = plannedRaw && isExternalVideoLink(plannedRaw)
+                                                                    ? plannedRaw
+                                                                    : (baseRaw && isExternalVideoLink(baseRaw) ? baseRaw : null);
+
+                                                                if (!gifUri && !extUrl) return null;
+
+                                                                return (
+                                                                    <View style={{ gap: 10, marginTop: 10 }}>
+                                                                        {gifUri && !gifUri.toLowerCase().includes('.mp4') && (
+                                                                            <Image
+                                                                                source={{ uri: gifUri }}
+                                                                                style={{ width: '100%', height: 180, borderRadius: 12, backgroundColor: '#0F172A' }}
+                                                                                contentFit="contain"
+                                                                                autoplay={true}
+                                                                            />
+                                                                        )}
+                                                                        {extUrl && (
+                                                                            <ExternalVideoCard
+                                                                                url={extUrl}
+                                                                                style={{ width: '100%', height: 160, borderRadius: 12 }}
+                                                                            />
+                                                                        )}
+                                                                    </View>
+                                                                );
+                                                            })()}
 
                                                             {/* Set headers */}
                                                             <View style={styles.logSetHeader}>
@@ -1455,6 +1486,7 @@ export default function PlanScreen() {
     const [splitType, setSplitType] = useState<SplitType>('Torso/Pierna');
     const [trainingDays, setTrainingDays] = useState<TrainingDay[]>([]);
     const [collapsedDays, setCollapsedDays] = useState<Set<number>>(new Set());
+    const [showRirDays, setShowRirDays] = useState<Set<number>>(new Set());
 
     // Grouping State for Step 4
     const [groupingDayIdx, setGroupingDayIdx] = useState<number | null>(null);
@@ -1475,6 +1507,7 @@ export default function PlanScreen() {
     const [implicitClient, setImplicitClient] = useState(false);
     const [filterClientId, setFilterClientId] = useState<string | null>(null);
     const [editingPlanId, setEditingPlanId] = useState<string | null>(null);
+    const isSavingPlanRef = useRef(false);
     const [planNotes, setPlanNotes] = useState<string>('');
     const [planComment, setPlanComment] = useState<string>('');
 
@@ -1554,6 +1587,7 @@ export default function PlanScreen() {
         setDaysPerWeek(3);
         setSplitType('Torso/Pierna');
         setTrainingDays([]);
+        setShowRirDays(new Set());
         // If filtering by a specific client/self, pre-set the assignedClientId
         if (filterClientId && isCoach) {
             setAssignedClientId(filterClientId);
@@ -1672,12 +1706,18 @@ export default function PlanScreen() {
             };
         });
 
-        const executeSave = async (notifyWhatsApp: boolean) => {
+        const targetClientId = isIndependent
+            ? currentUser?.id
+            : (assignedClientId || currentUser?.id || 'coach-1');
+
+        const executeSave = async (notifyWhatsApp: boolean, targetPlanId: string | null) => {
+            if (isSavingPlanRef.current) return;
+            isSavingPlanRef.current = true;
             try {
-                if (editingPlanId) {
-                    // Edit mode: update existing plan
-                    await updatePlan(editingPlanId, {
-                        assignedClientId: assignedClientId || currentUser?.id || 'coach-1',
+                if (targetPlanId) {
+                    // Edit mode: update existing plan in place (never duplicate)
+                    await updatePlan(targetPlanId, {
+                        assignedClientId: targetClientId,
                         month: selectedMonth,
                         year: selectedYear,
                         daysPerWeek,
@@ -1688,7 +1728,7 @@ export default function PlanScreen() {
                     });
                 } else {
                     const newPlan: Omit<MonthlyPlan, 'id'> = {
-                        assignedClientId: isIndependent ? currentUser?.id : (assignedClientId || currentUser?.id || 'coach-1'),
+                        assignedClientId: targetClientId,
                         month: selectedMonth,
                         year: selectedYear,
                         daysPerWeek,
@@ -1703,7 +1743,7 @@ export default function PlanScreen() {
                 if (notifyWhatsApp) {
                     const client = clients.find(c => c.id === assignedClientId);
                     const clientName = client ? client.name : 'Cliente';
-                    const message = editingPlanId 
+                    const message = targetPlanId
                         ? `¡Hola ${clientName}! Tu plan de entrenamiento ha sido actualizado. Revísalo en la AppAF.`
                         : `¡Hola ${clientName}! Se ha creado un nuevo plan de entrenamiento para ti en la AppAF.`;
                     const encodedMessage = encodeURIComponent(message);
@@ -1725,28 +1765,61 @@ export default function PlanScreen() {
             } catch (error) {
                 console.error("Error saving plan:", error);
                 Alert.alert("Error", "No se pudo guardar el plan");
+            } finally {
+                isSavingPlanRef.current = false;
             }
         };
 
-        if (isCoach && assignedClientId) {
+        const proceedWithTarget = (targetPlanId: string | null) => {
+            if (isCoach && assignedClientId) {
+                Alert.alert(
+                    targetPlanId ? 'Actualizar Plan' : 'Guardar Plan',
+                    '¿Deseas avisar a este cliente por WhatsApp o simplemente guardar la información?',
+                    [
+                        { text: 'Cancelar', style: 'cancel' },
+                        { text: 'Solo guardar', onPress: () => executeSave(false, targetPlanId) },
+                        { text: 'Avisar por WhatsApp', onPress: () => executeSave(true, targetPlanId) }
+                    ]
+                );
+            } else {
+                executeSave(false, targetPlanId);
+            }
+        };
+
+        if (editingPlanId) {
+            proceedWithTarget(editingPlanId);
+            return;
+        }
+
+        // Si no se está editando por ID, verificar si ya existe un plan para el mismo cliente + mes + año
+        const existingSameMonthPlan = plans.find(
+            p =>
+                String(p.assignedClientId) === String(targetClientId) &&
+                String(p.month).trim().toLowerCase() === String(selectedMonth).trim().toLowerCase() &&
+                Number(p.year) === Number(selectedYear)
+        );
+
+        if (existingSameMonthPlan) {
             Alert.alert(
-                editingPlanId ? 'Actualizar Plan' : 'Guardar Plan',
-                '¿Deseas avisar a este cliente por WhatsApp o simplemente guardar la información?',
+                `Ya existe un plan para ${selectedMonth} ${selectedYear}`,
+                'Este cliente ya tiene un plan en ese mes. ¿Deseas actualizar el plan existente en lugar de duplicarlo?',
                 [
                     { text: 'Cancelar', style: 'cancel' },
-                    { text: 'Solo guardar', onPress: () => executeSave(false) },
-                    { text: 'Avisar por WhatsApp', onPress: () => executeSave(true) }
+                    { text: 'Crear nuevo', onPress: () => proceedWithTarget(null) },
+                    { text: 'Actualizar existente', onPress: () => proceedWithTarget(existingSameMonthPlan.id) },
                 ]
             );
-        } else {
-            executeSave(false);
+            return;
         }
+
+        proceedWithTarget(null);
     };
     const closeWizard = () => {
         setShowWizard(false);
         setEditingPlanId(null);
         setPlanNotes('');
         setPlanComment('');
+        setShowRirDays(new Set());
     };
 
     const openEditWizard = (plan: MonthlyPlan) => {
@@ -1757,6 +1830,13 @@ export default function PlanScreen() {
         setDaysPerWeek(plan.daysPerWeek);
         setSplitType(plan.splitType);
         setTrainingDays(plan.days);
+        const rirDays = new Set<number>();
+        (plan.days || []).forEach((d, idx) => {
+            if (d.exercises?.some(e => e.rir !== undefined && e.rir !== null && e.rir !== '')) {
+                rirDays.add(idx);
+            }
+        });
+        setShowRirDays(rirDays);
         setPlanNotes(plan.notes || '');
         setPlanComment(plan.comment || '');
         setStep(1); // Go to step 1 so they can edit comments
@@ -1788,6 +1868,13 @@ export default function PlanScreen() {
                             }))
                         }));
                         setTrainingDays(clonedDays);
+                        const rirDays = new Set<number>();
+                        clonedDays.forEach((d, idx) => {
+                            if (d.exercises?.some(e => e.rir !== undefined && e.rir !== null && e.rir !== '')) {
+                                rirDays.add(idx);
+                            }
+                        });
+                        setShowRirDays(rirDays);
                         setPlanNotes(plan.notes || '');
                         setPlanComment(plan.comment || '');
                         setStep(1);
@@ -1936,6 +2023,58 @@ export default function PlanScreen() {
             updated[dayIdx] = day;
             return updated;
         });
+    };
+
+    const updateExRirField = (
+        dayIdx: number,
+        exerciseId: string,
+        value: string
+    ) => {
+        setTrainingDays((prev) => {
+            const updated = [...prev];
+            const day = { ...updated[dayIdx] };
+            day.exercises = day.exercises.map((pe) => {
+                if (pe.exercise.id === exerciseId) {
+                    return { ...pe, rir: value };
+                }
+                return pe;
+            });
+            updated[dayIdx] = day;
+            return updated;
+        });
+    };
+
+    const handlePickerClose = (closedDayIdx: number) => {
+        setPickerDayIdx(null);
+        setReplaceExerciseInfo(null);
+        setTimeout(() => {
+            setTrainingDays((currentDays) => {
+                const day = currentDays[closedDayIdx];
+                if (day && day.exercises.length > 0 && !showRirDays.has(closedDayIdx)) {
+                    Alert.alert(
+                        'RIR (Repeticiones en Reserva)',
+                        '¿Ocupas agregar RIR a los ejercicios?',
+                        [
+                            {
+                                text: 'No',
+                                style: 'cancel'
+                            },
+                            {
+                                text: 'Sí',
+                                onPress: () => {
+                                    setShowRirDays((prev) => {
+                                        const next = new Set(prev);
+                                        next.add(closedDayIdx);
+                                        return next;
+                                    });
+                                }
+                            }
+                        ]
+                    );
+                }
+                return currentDays;
+            });
+        }, 200);
     };
 
 
@@ -2439,16 +2578,44 @@ export default function PlanScreen() {
                                 })}
                             </ScrollView>
 
-                            {/* Barra de Herramientas del Día: Sugerir orden por prioridad biomecánica */}
-                            {day.exercises.length > 1 && (
+                            {/* Barra de Herramientas del Día */}
+                            {day.exercises.length > 0 && (
                                 <View style={styles.dayControlsBar}>
+                                    {day.exercises.length > 1 && (
+                                        <TouchableOpacity
+                                            style={styles.dayControlBtn}
+                                            onPress={() => sortDayByPriority(idx)}
+                                            activeOpacity={0.7}
+                                        >
+                                            <ArrowUpDown size={13} color="#38BDF8" />
+                                            <Text style={styles.dayControlBtnText}>Sugerir Orden Biomecánico</Text>
+                                        </TouchableOpacity>
+                                    )}
                                     <TouchableOpacity
-                                        style={styles.dayControlBtn}
-                                        onPress={() => sortDayByPriority(idx)}
+                                        style={[
+                                            styles.dayControlBtn,
+                                            showRirDays.has(idx) && {
+                                                borderColor: '#F59E0B',
+                                                backgroundColor: 'rgba(245, 158, 11, 0.1)',
+                                            }
+                                        ]}
+                                        onPress={() => {
+                                            setShowRirDays(prev => {
+                                                const next = new Set(prev);
+                                                if (next.has(idx)) {
+                                                    next.delete(idx);
+                                                } else {
+                                                    next.add(idx);
+                                                }
+                                                return next;
+                                            });
+                                        }}
                                         activeOpacity={0.7}
                                     >
-                                        <ArrowUpDown size={13} color="#38BDF8" />
-                                        <Text style={styles.dayControlBtnText}>Sugerir Orden Biomecánico</Text>
+                                        <Zap size={13} color={showRirDays.has(idx) ? '#F59E0B' : '#94A3B8'} />
+                                        <Text style={[styles.dayControlBtnText, showRirDays.has(idx) && { color: '#F59E0B', fontWeight: '700' }]}>
+                                            {showRirDays.has(idx) ? 'RIR Activo' : '+ RIR'}
+                                        </Text>
                                     </TouchableOpacity>
                                 </View>
                             )}
@@ -2686,6 +2853,21 @@ export default function PlanScreen() {
                                                                     />
                                                                 </View>
                                                             </View>
+
+                                                            {(showRirDays.has(idx) || (pe.rir !== undefined && pe.rir !== null && pe.rir !== '')) && (
+                                                                <View style={styles.repsInputWrapper}>
+                                                                    <Text style={[styles.stepperLabel, { color: '#F59E0B' }]}>RIR</Text>
+                                                                    <TextInput
+                                                                        style={[styles.repsInput, { borderColor: '#F59E0B66' }]}
+                                                                        value={pe.rir !== undefined && pe.rir !== null ? String(pe.rir) : ''}
+                                                                        onChangeText={(val) => updateExRirField(idx, pe.exercise.id, val)}
+                                                                        keyboardType="default"
+                                                                        placeholder="0-2"
+                                                                        placeholderTextColor="#64748B"
+                                                                        maxLength={10}
+                                                                    />
+                                                                </View>
+                                                            )}
                                                         </View>
 
                                                         <TextInput
@@ -3155,7 +3337,15 @@ export default function PlanScreen() {
                     selectedIds={pickerSelectedIds}
                     onToggle={handlePickerToggle}
                     onAddToLibrary={addToLibrary}
-                    onClose={() => { setPickerDayIdx(null); setReplaceExerciseInfo(null); }}
+                    onClose={() => {
+                        const closedIdx = pickerDayIdx;
+                        if (closedIdx !== null) {
+                            handlePickerClose(closedIdx);
+                        } else {
+                            setPickerDayIdx(null);
+                            setReplaceExerciseInfo(null);
+                        }
+                    }}
                 />
             )}
 
@@ -4093,6 +4283,7 @@ const getStyles = (colors: any, mode: 'dark' | 'light') => StyleSheet.create({
         flexDirection: 'row',
         alignItems: 'center',
         justifyContent: 'flex-start',
+        flexWrap: 'wrap',
         gap: 12,
         marginBottom: 10,
     },

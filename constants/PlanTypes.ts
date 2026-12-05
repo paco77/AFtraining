@@ -14,6 +14,7 @@ export interface PlannedExercise {
     instruction?: string; // Optional coaching comment
     videoUrl?: string;    // Custom video/link for this specific plan exercise
     supersetId?: string;  // Group ID for Biseries/Triseries
+    rir?: number | string; // Reps in reserve
 }
 
 /** Log for a single set (actual reps + weight achieved) */

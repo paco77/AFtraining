@@ -1,11 +1,13 @@
 
 import { GlobalSessionTimer } from '@/components/GlobalSessionTimer';
+import { OnboardingQuestionnaireItem, OnboardingQuestionnaireModal } from '@/components/OnboardingQuestionnaireModal';
 import { Colors, Fonts, Spacing } from '@/constants/theme';
 import { Client } from '@/constants/UserTypes';
 import { useOutdoorActivity } from '@/context/OutdoorActivityContext';
 import { usePlans } from '@/context/PlanContext';
 import { useTheme } from '@/context/ThemeContext';
 import { useUser } from '@/context/UserContext';
+import api from '@/services/api';
 import Storage from '@/services/storage';
 import * as ImagePicker from 'expo-image-picker';
 import { Tabs, useRouter } from 'expo-router';
@@ -67,6 +69,16 @@ export default function HomeScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [clientSearchQuery, setClientSearchQuery] = useState('');
   const [isClientsExpanded, setIsClientsExpanded] = useState(false);
+  const [pendingQuestionnaires, setPendingQuestionnaires] = useState<OnboardingQuestionnaireItem[]>([]);
+  const [pendingReviewAlerts, setPendingReviewAlerts] = useState<Array<{
+    progress_log_id: number;
+    recorded_at?: string | null;
+    evaluation_comments?: string | null;
+    questionnaire: OnboardingQuestionnaireItem;
+  }>>([]);
+  const [activeQuestionnaire, setActiveQuestionnaire] = useState<OnboardingQuestionnaireItem | null>(null);
+  const [activeProgressLogId, setActiveProgressLogId] = useState<number | null>(null);
+  const [questionnaireModalVisible, setQuestionnaireModalVisible] = useState(false);
   const scrollViewRef = React.useRef<any>(null);
   const [keyboardVisible, setKeyboardVisible] = useState(false);
   const insets = useSafeAreaInsets();
@@ -141,14 +153,50 @@ export default function HomeScreen() {
     return () => { showSub.remove(); hideSub.remove(); };
   }, []);
 
+  const fetchPendingQuestionnaires = React.useCallback(async () => {
+    if (!currentUser || currentUser.role !== 'client') {
+      setPendingQuestionnaires([]);
+      setPendingReviewAlerts([]);
+      return;
+    }
+    try {
+      const [onboardingRes, reviewAlertsRes] = await Promise.allSettled([
+        api.get('questionnaires', { params: { type: 'onboarding' } }),
+        api.get('questionnaires/pending-alerts'),
+      ]);
+
+      if (onboardingRes.status === 'fulfilled') {
+        const raw = onboardingRes.value.data;
+        const list: OnboardingQuestionnaireItem[] = Array.isArray(raw)
+          ? raw
+          : (Array.isArray(raw?.data) ? raw.data : []);
+        setPendingQuestionnaires(list.filter((q) => q.is_active && !q.already_submitted));
+      }
+
+      if (reviewAlertsRes.status === 'fulfilled') {
+        const reviews = reviewAlertsRes.value.data?.pending_reviews;
+        setPendingReviewAlerts(Array.isArray(reviews) ? reviews : []);
+      }
+    } catch {
+      // Silencioso si no hay cuestionarios o no está disponible en el servidor
+    }
+  }, [currentUser?.id, currentUser?.role]);
+
+  useEffect(() => {
+    fetchPendingQuestionnaires();
+  }, [fetchPendingQuestionnaires]);
+
   const onRefresh = React.useCallback(async () => {
     setRefreshing(true);
     try {
-      if (fetchPlans) await fetchPlans();
+      await Promise.all([
+        fetchPlans ? fetchPlans() : Promise.resolve(),
+        fetchPendingQuestionnaires(),
+      ]);
     } finally {
       setRefreshing(false);
     }
-  }, [fetchPlans]);
+  }, [fetchPlans, fetchPendingQuestionnaires]);
 
   useEffect(() => {
     const loadBg = async () => {
@@ -373,19 +421,41 @@ export default function HomeScreen() {
                       clients.filter(c => c.name.toLowerCase().includes(clientSearchQuery.toLowerCase()) || (c.username && c.username.toLowerCase().includes(clientSearchQuery.toLowerCase()))).map(client => {
                         const isExpanded = expandedClientId === client.id;
                         return (
-                          <View key={client.id} style={[styles.clientAccordionCard, { backgroundColor: colors.background }]}>
+                          <View
+                            key={client.id}
+                            style={[
+                              styles.clientAccordionCard,
+                              { backgroundColor: colors.background },
+                              isExpanded && {
+                                backgroundColor: mode === 'dark' ? 'rgba(16, 185, 129, 0.10)' : 'rgba(16, 185, 129, 0.08)',
+                                borderColor: '#10B981',
+                                borderWidth: 1.5,
+                                borderLeftWidth: 4,
+                                borderLeftColor: '#10B981',
+                              },
+                            ]}
+                          >
                             <TouchableOpacity
                               style={styles.clientAccordionHeader}
                               onPress={() => setExpandedClientId(isExpanded ? null : client.id)}
                             >
-                              <View style={styles.clientAvatarDark}>
-                                <UserIcon size={20} color={colors.textMuted} />
+                              <View
+                                style={[
+                                  styles.clientAvatarDark,
+                                  isExpanded && {
+                                    backgroundColor: 'rgba(16, 185, 129, 0.18)',
+                                    borderWidth: 1,
+                                    borderColor: 'rgba(16, 185, 129, 0.45)',
+                                  },
+                                ]}
+                              >
+                                <UserIcon size={20} color={isExpanded ? '#10B981' : colors.textMuted} />
                               </View>
                               <View style={styles.clientAccordionInfo}>
-                                <Text style={styles.clientAccordionName}>{client.name}</Text>
+                                <Text style={[styles.clientAccordionName, isExpanded && { color: '#10B981' }]}>{client.name}</Text>
                                 <Text style={styles.clientAccordionMeta}>{client.objectives || 'OBJETIVO PENDIENTE'}</Text>
                               </View>
-                              {isExpanded ? <ChevronUp size={20} color={colors.textMuted} /> : <ChevronDown size={20} color={colors.textMuted} />}
+                              {isExpanded ? <ChevronUp size={20} color="#10B981" /> : <ChevronDown size={20} color={colors.textMuted} />}
                             </TouchableOpacity>
 
                             {isExpanded && (
@@ -528,6 +598,136 @@ export default function HomeScreen() {
                     Editar Perfil / Datos
                   </Text>
                 </TouchableOpacity>
+              )}
+
+              {/* ── Banner de Cuestionario de Cliente Nuevo Inconcluso ── */}
+              {isClient && pendingQuestionnaires.length > 0 && (
+                <View style={{
+                  width: '100%',
+                  marginTop: 14,
+                  marginBottom: 4,
+                  backgroundColor: mode === 'dark' ? 'rgba(245, 158, 11, 0.12)' : 'rgba(245, 158, 11, 0.10)',
+                  borderRadius: 16,
+                  borderWidth: 1.5,
+                  borderColor: '#F59E0B',
+                  padding: 14,
+                }}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 8 }}>
+                    <View style={{
+                      width: 38,
+                      height: 38,
+                      borderRadius: 12,
+                      backgroundColor: 'rgba(245, 158, 11, 0.22)',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                    }}>
+                      <ClipboardList size={20} color="#F59E0B" />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={{ color: '#F59E0B', fontSize: 11, fontWeight: '800', letterSpacing: 0.8 }}>
+                        CUESTIONARIO PENDIENTE
+                      </Text>
+                      <Text style={{ color: colors.text, fontSize: 15, fontWeight: '800', marginTop: 1 }} numberOfLines={1}>
+                        {pendingQuestionnaires[0].title || 'Cuestionario de Cliente Nuevo'}
+                      </Text>
+                    </View>
+                  </View>
+                  <Text style={{ color: colors.textMuted, fontSize: 12, lineHeight: 17, marginBottom: 12 }}>
+                    Tu cuestionario inicial aún está inconcluso. Complétalo para que tu coach pueda personalizar tu plan.
+                  </Text>
+                  <TouchableOpacity
+                    style={{
+                      backgroundColor: '#F59E0B',
+                      borderRadius: 12,
+                      paddingVertical: 11,
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: 6,
+                    }}
+                    activeOpacity={0.85}
+                    onPress={() => {
+                      setActiveProgressLogId(null);
+                      setActiveQuestionnaire(pendingQuestionnaires[0]);
+                      setQuestionnaireModalVisible(true);
+                    }}
+                  >
+                    <ClipboardList size={16} color="#000000" />
+                    <Text style={{ color: '#000000', fontSize: 13, fontWeight: '800' }}>
+                      LLENAR CUESTIONARIO
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              )}
+
+              {/* ── Banner de Cuestionario de Seguimiento (Revisión) Activado por el Coach ── */}
+              {isClient && pendingReviewAlerts.length > 0 && (
+                <View style={{
+                  width: '100%',
+                  marginTop: 12,
+                  marginBottom: 4,
+                  backgroundColor: mode === 'dark' ? 'rgba(16, 185, 129, 0.12)' : 'rgba(16, 185, 129, 0.10)',
+                  borderRadius: 16,
+                  borderWidth: 1.5,
+                  borderColor: '#10B981',
+                  padding: 14,
+                }}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 8 }}>
+                    <View style={{
+                      width: 38,
+                      height: 38,
+                      borderRadius: 12,
+                      backgroundColor: 'rgba(16, 185, 129, 0.22)',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                    }}>
+                      <ClipboardList size={20} color="#10B981" />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={{ color: '#10B981', fontSize: 11, fontWeight: '800', letterSpacing: 0.8 }}>
+                        CUESTIONARIO DE SEGUIMIENTO
+                      </Text>
+                      <Text style={{ color: colors.text, fontSize: 15, fontWeight: '800', marginTop: 1 }} numberOfLines={1}>
+                        {pendingReviewAlerts[0].questionnaire?.title || 'Revisión de Seguimiento'}
+                      </Text>
+                    </View>
+                  </View>
+                  <Text style={{ color: colors.textMuted, fontSize: 12, lineHeight: 17, marginBottom: 12 }}>
+                    Tu coach activó el cuestionario de seguimiento para tu revisión
+                    {pendingReviewAlerts[0].recorded_at
+                      ? ` (${String(pendingReviewAlerts[0].recorded_at).split('T')[0]})`
+                      : ''}.
+                    {' '}Respóndelo para actualizar tu avance.
+                  </Text>
+                  <TouchableOpacity
+                    style={{
+                      backgroundColor: '#10B981',
+                      borderRadius: 12,
+                      paddingVertical: 11,
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: 6,
+                    }}
+                    activeOpacity={0.85}
+                    onPress={() => {
+                      const alertItem = pendingReviewAlerts[0];
+                      setActiveProgressLogId(alertItem.progress_log_id);
+                      setActiveQuestionnaire({
+                        ...alertItem.questionnaire,
+                        coach_id: alertItem.questionnaire.coach_id || 0,
+                        is_active: true,
+                        already_submitted: false,
+                      });
+                      setQuestionnaireModalVisible(true);
+                    }}
+                  >
+                    <ClipboardList size={16} color="#000000" />
+                    <Text style={{ color: '#000000', fontSize: 13, fontWeight: '800' }}>
+                      LLENAR SEGUIMIENTO
+                    </Text>
+                  </TouchableOpacity>
+                </View>
               )}
 
               {/* ── Banner de Sesión en Curso ── */}
@@ -924,6 +1124,24 @@ export default function HomeScreen() {
           </View>
         )}
       </ScrollView>
+
+      {/* Modal de Cuestionario (Cliente Nuevo y Seguimiento de Revisión) */}
+      <OnboardingQuestionnaireModal
+        visible={questionnaireModalVisible}
+        questionnaire={activeQuestionnaire}
+        clientProgressLogId={activeProgressLogId}
+        onClose={() => {
+          setQuestionnaireModalVisible(false);
+          setActiveProgressLogId(null);
+        }}
+        onSubmitted={(submittedId, progressLogId) => {
+          if (progressLogId) {
+            setPendingReviewAlerts((prev) => prev.filter((a) => a.progress_log_id !== progressLogId));
+          } else {
+            setPendingQuestionnaires((prev) => prev.filter((q) => q.id !== submittedId));
+          }
+        }}
+      />
 
       {/* Option Push Bottom Sheet Modal */}
       <Modal

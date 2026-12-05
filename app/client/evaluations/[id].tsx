@@ -2,12 +2,14 @@ import React, { useEffect, useState, useMemo, useCallback } from 'react';
 import { useTheme } from '@/context/ThemeContext';
 import { View, Text, StyleSheet, ScrollView, TouchableOpacity, Image, ActivityIndicator, StatusBar, Modal, Alert } from 'react-native';
 import { Stack, useLocalSearchParams, useRouter, useFocusEffect } from 'expo-router';
-import { ArrowLeft, Calendar, ChevronDown, ChevronUp, Scale, Camera, Edit3 } from 'lucide-react-native';
+import { ArrowLeft, Calendar, ChevronDown, ChevronUp, Scale, Camera, Edit3, Trash2 } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Colors, Spacing } from '@/constants/theme';
 import api from '@/services/api';
+import { showToast } from '@/services/toast';
 import { formatDisplayDate, getSafeTimestamp } from '@/services/dateUtils';
 import { useUser } from '@/context/UserContext';
+import { ZoomableImageModal, ZoomablePhoto } from '@/components/ZoomableImageModal';
 
 export default function ClientEvaluations() {
     const { id } = useLocalSearchParams();
@@ -23,14 +25,64 @@ export default function ClientEvaluations() {
     const [expandedId, setExpandedId] = useState<number | string | null>(null);
 
     // Image Modal State
-    const [modalImage, setModalImage] = useState<string | null>(null);
+    const [zoomPhotos, setZoomPhotos] = useState<ZoomablePhoto[]>([]);
+    const [zoomInitialIndex, setZoomInitialIndex] = useState(0);
+    const [zoomModalVisible, setZoomModalVisible] = useState(false);
+    const [deletingId, setDeletingId] = useState<number | string | null>(null);
 
     // Compare State
     const [compareBase, setCompareBase] = useState<any>(null);
     const [compareTarget, setCompareTarget] = useState<any>(null);
     const [isSelectingTarget, setIsSelectingTarget] = useState(false);
 
-    const canEdit = currentUser?.role !== 'client' && (currentUser?.role === 'coach' || currentUser?.role === 'independiente');
+    const userRole = String(currentUser?.role || '');
+    const canEdit = userRole === 'coach' || userRole === 'independiente' || userRole === 'admin';
+
+    const openEvaluationPhotoZoom = (ev: any, targetUrl: string) => {
+        const list: ZoomablePhoto[] = [
+            { label: 'Frente', url: ev.front_photo_url },
+            { label: 'Lateral', url: ev.side_photo_url },
+            { label: 'Espalda', url: ev.back_photo_url },
+        ].filter((p) => !!p.url);
+        const idx = Math.max(0, list.findIndex(p => p.url === targetUrl));
+        if (list.length === 0) return;
+        setZoomPhotos(list);
+        setZoomInitialIndex(idx);
+        setZoomModalVisible(true);
+    };
+
+    const handleDeleteEvaluation = (ev: any) => {
+        if (!ev.id || ev.id === 'initial_bio') {
+            Alert.alert('No permitido', 'El registro inicial del perfil no se puede eliminar.');
+            return;
+        }
+
+        Alert.alert(
+            'Eliminar Evaluación',
+            '¿Estás seguro de que deseas eliminar esta evaluación? Se borrarán también las fotos asociadas.',
+            [
+                { text: 'Cancelar', style: 'cancel' },
+                {
+                    text: 'Eliminar',
+                    style: 'destructive',
+                    onPress: async () => {
+                        setDeletingId(ev.id);
+                        try {
+                            await api.delete(`clients/${id}/progress/${ev.id}`);
+                            setEvaluations(prev => prev.filter(item => String(item.id) !== String(ev.id)));
+                            if (expandedId === ev.id) setExpandedId(null);
+                            showToast.success('Evaluación eliminada correctamente');
+                        } catch (error: any) {
+                            console.error('Error deleting evaluation:', error?.response?.data || error?.message);
+                            showToast.error(error?.response?.data?.message || 'No se pudo eliminar la evaluación');
+                        } finally {
+                            setDeletingId(null);
+                        }
+                    }
+                }
+            ]
+        );
+    };
 
     useFocusEffect(
         useCallback(() => {
@@ -194,6 +246,24 @@ export default function ClientEvaluations() {
                                                 <Edit3 size={15} color={colors.primary} />
                                             </TouchableOpacity>
                                         )}
+                                        {canEdit && ev.id !== 'initial_bio' && (
+                                            <TouchableOpacity 
+                                                style={[styles.cardHeaderEditBtn, { backgroundColor: 'rgba(239, 68, 68, 0.14)', borderColor: 'rgba(239, 68, 68, 0.3)' }]}
+                                                onPress={(e) => {
+                                                    e.stopPropagation?.();
+                                                    handleDeleteEvaluation(ev);
+                                                }}
+                                                disabled={deletingId === ev.id}
+                                                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                                                activeOpacity={0.7}
+                                            >
+                                                {deletingId === ev.id ? (
+                                                    <ActivityIndicator size="small" color="#ef4444" />
+                                                ) : (
+                                                    <Trash2 size={15} color="#ef4444" />
+                                                )}
+                                            </TouchableOpacity>
+                                        )}
                                         {isExpanded ? <ChevronUp size={20} color={colors.textMuted} /> : <ChevronDown size={20} color={colors.textMuted} />}
                                     </View>
                                 </TouchableOpacity>
@@ -240,7 +310,7 @@ export default function ClientEvaluations() {
                                                         <TouchableOpacity 
                                                             key={i} 
                                                             style={styles.photoWrapper}
-                                                            onPress={() => setModalImage(photo.url)}
+                                                            onPress={() => openEvaluationPhotoZoom(ev, photo.url)}
                                                             activeOpacity={0.8}
                                                         >
                                                             <Image source={{ uri: photo.url }} style={styles.photoImage} />
@@ -284,6 +354,23 @@ export default function ClientEvaluations() {
                                                     <Text style={styles.cardActionDetailText}>Ver Detalle</Text>
                                                 </TouchableOpacity>
                                             )}
+                                            {canEdit && ev.id !== 'initial_bio' && (
+                                                <TouchableOpacity 
+                                                    style={[styles.cardActionDetailBtn, { backgroundColor: 'rgba(239, 68, 68, 0.14)', borderColor: 'rgba(239, 68, 68, 0.35)', flexDirection: 'row', gap: 6 }]}
+                                                    onPress={() => handleDeleteEvaluation(ev)}
+                                                    disabled={deletingId === ev.id}
+                                                    activeOpacity={0.8}
+                                                >
+                                                    {deletingId === ev.id ? (
+                                                        <ActivityIndicator size="small" color="#ef4444" />
+                                                    ) : (
+                                                        <>
+                                                            <Trash2 size={14} color="#ef4444" />
+                                                            <Text style={[styles.cardActionDetailText, { color: '#ef4444' }]}>Eliminar</Text>
+                                                        </>
+                                                    )}
+                                                </TouchableOpacity>
+                                            )}
                                         </View>
                                     </View>
                                 )}
@@ -294,29 +381,13 @@ export default function ClientEvaluations() {
                 <View style={{ height: 40 }} />
             </ScrollView>
 
-            {/* Modal para ver fotos en grande */}
-            <Modal visible={!!modalImage} transparent={true} animationType="fade">
-                <View style={styles.modalOverlay}>
-                    <TouchableOpacity style={styles.modalCloseArea} onPress={() => setModalImage(null)} />
-                    <View style={styles.modalContent}>
-                        <TouchableOpacity style={styles.modalCloseBtn} onPress={() => setModalImage(null)}>
-                            <Text style={styles.modalCloseText}>Cerrar</Text>
-                        </TouchableOpacity>
-                        {modalImage && (
-                            <ScrollView 
-                                maximumZoomScale={4} 
-                                minimumZoomScale={1} 
-                                bouncesZoom={true}
-                                centerContent={true}
-                                style={{ width: '100%', height: '100%' }}
-                                contentContainerStyle={{ flexGrow: 1, alignItems: 'center', justifyContent: 'center' }}
-                            >
-                                <Image source={{ uri: modalImage }} style={styles.fullScreenImage} resizeMode="contain" />
-                            </ScrollView>
-                        )}
-                    </View>
-                </View>
-            </Modal>
+            {/* Modal con zoom para ver fotos en grande */}
+            <ZoomableImageModal
+                visible={zoomModalVisible}
+                photos={zoomPhotos}
+                initialIndex={zoomInitialIndex}
+                onClose={() => setZoomModalVisible(false)}
+            />
 
             {/* Modal Seleccionador de Fecha a Comparar */}
             <Modal visible={isSelectingTarget} animationType="slide" transparent={true}>

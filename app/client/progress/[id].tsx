@@ -7,6 +7,7 @@ import {
     Platform,
     ScrollView,
     StyleSheet,
+    Switch,
     Text,
     TextInput,
     TouchableOpacity,
@@ -17,6 +18,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as ImagePicker from 'expo-image-picker';
 import {
     ArrowLeft,
+    Bell,
     Calendar,
     Camera,
     Check,
@@ -28,6 +30,7 @@ import {
 } from 'lucide-react-native';
 
 import { useTheme } from '@/context/ThemeContext';
+import { useUser } from '@/context/UserContext';
 import { Colors, Spacing } from '@/constants/theme';
 import api from '@/services/api';
 import { showToast } from '@/services/toast';
@@ -53,11 +56,14 @@ export default function ClientProgressScreen() {
     const router = useRouter();
     const insets = useSafeAreaInsets();
     const { colors, mode } = useTheme();
+    const { currentUser } = useUser();
+    const isCoach = currentUser?.role === 'coach' || String(currentUser?.role || '') === 'admin';
     const styles = useMemo(() => getStyles(colors, mode), [mode, colors]);
 
     const [recordedAt, setRecordedAt] = useState(() => getLocalDateString());
     const [weight, setWeight] = useState('');
     const [comments, setComments] = useState('');
+    const [requestReviewQuestionnaire, setRequestReviewQuestionnaire] = useState(false);
     const [dynamicMeasurements, setDynamicMeasurements] = useState<{ name: string; value: string }[]>([
         { name: '% Grasa', value: '' }
     ]);
@@ -170,6 +176,9 @@ export default function ClientProgressScreen() {
             formData.append('recorded_at', recordedAt.trim() || getLocalDateString());
             if (weight) formData.append('weight', weight);
             if (comments) formData.append('comments', comments);
+            if (isCoach) {
+                formData.append('request_review_questionnaire', requestReviewQuestionnaire ? '1' : '0');
+            }
 
             const measurementsObj: Record<string, string> = {};
             dynamicMeasurements.forEach(m => {
@@ -425,6 +434,51 @@ export default function ClientProgressScreen() {
                         onChangeText={setComments}
                     />
                 </View>
+
+                {/* Alerta de Cuestionario de Seguimiento (Solo Coach) */}
+                {isCoach && (
+                    <View
+                        style={[
+                            styles.section,
+                            {
+                                borderWidth: 1.5,
+                                borderColor: requestReviewQuestionnaire ? '#10B981' : colors.border,
+                                backgroundColor: requestReviewQuestionnaire
+                                    ? (mode === 'dark' ? 'rgba(16, 185, 129, 0.10)' : 'rgba(16, 185, 129, 0.08)')
+                                    : colors.surface,
+                            },
+                        ]}
+                    >
+                        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 }}>
+                                <View style={{
+                                    width: 36,
+                                    height: 36,
+                                    borderRadius: 10,
+                                    backgroundColor: requestReviewQuestionnaire ? 'rgba(16, 185, 129, 0.20)' : colors.background,
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                }}>
+                                    <Bell size={18} color={requestReviewQuestionnaire ? '#10B981' : colors.textMuted} />
+                                </View>
+                                <View style={{ flex: 1 }}>
+                                    <Text style={{ fontSize: 14, fontWeight: '800', color: requestReviewQuestionnaire ? '#10B981' : colors.text }}>
+                                        Activar alerta de cuestionario
+                                    </Text>
+                                    <Text style={{ fontSize: 12, color: colors.textMuted, marginTop: 2, lineHeight: 16 }}>
+                                        Aparecerá un aviso al cliente en su inicio para llenar el cuestionario de seguimiento de esta revisión.
+                                    </Text>
+                                </View>
+                            </View>
+                            <Switch
+                                value={requestReviewQuestionnaire}
+                                onValueChange={setRequestReviewQuestionnaire}
+                                trackColor={{ false: colors.border, true: 'rgba(16, 185, 129, 0.45)' }}
+                                thumbColor={requestReviewQuestionnaire ? '#10B981' : '#94A3B8'}
+                            />
+                        </View>
+                    </View>
+                )}
 
                 {/* Botón Guardar */}
                 <TouchableOpacity

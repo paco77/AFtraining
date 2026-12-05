@@ -162,6 +162,14 @@ export default function WorkoutScreen() {
     const sessionDurationRef = useRef(0);
     const mainScrollRef = useRef<any>(null);
     const seqScrollRef = useRef<any>(null);
+    const mediaSliderRef = useRef<any>(null);
+    const [mediaSlideIndex, setMediaSlideIndex] = useState(0);
+    const [mediaSliderWidth, setMediaSliderWidth] = useState(Dimensions.get('window').width - 64);
+
+    useEffect(() => {
+        setMediaSlideIndex(0);
+        mediaSliderRef.current?.scrollTo({ x: 0, animated: false });
+    }, [activeExerciseIndex, activeGroupSubIndex, selectedDayIdx]);
 
     // In-page Rest Timer State with wall-clock background persistence
     const [restTimerSeconds, setRestTimerSeconds] = useState(90);
@@ -371,31 +379,79 @@ export default function WorkoutScreen() {
         setActiveGroupSubIndex({});
     }, [selectedDayIdx]);
 
-    // Helper to get media for any exercise (direct video, GIF, image or YouTube thumbnail)
+    // Helper to get media for any exercise (supports BOTH GIF/local video AND external link)
     const getExerciseMedia = useCallback((pe: PlannedExercise | undefined) => {
-        if (!pe) return { rawUrl: null, videoUrl: null, isExternal: false, isMp4: false, thumbnail: null };
+        const empty = {
+            rawUrl: null as string | null,
+            videoUrl: null as string | null,
+            isExternal: false,
+            isMp4: false,
+            thumbnail: null as string | null,
+            mediaUrl: null as string | null,
+            mediaIsMp4: false,
+            externalUrl: null as string | null,
+        };
+        if (!pe) return empty;
         const fullExerciseDef = allExercises.find(e =>
             String(e.id) === String(pe.exercise?.id) ||
-            (e.name && pe.exercise?.name && e.name.toLowerCase() === pe.exercise.name.toLowerCase())
+            (e.name && pe.exercise?.name && e.name.trim().toLowerCase() === pe.exercise.name.trim().toLowerCase())
         );
-        const rawUrl = pe.videoUrl || pe.exercise?.videoUrl || fullExerciseDef?.videoUrl;
-        if (!rawUrl) return { rawUrl: null, videoUrl: null, isExternal: false, isMp4: false, thumbnail: null };
 
-        const isExternal = isExternalVideoLink(rawUrl);
-        const isMp4 = !isExternal && (rawUrl.toLowerCase().includes('.mp4') || rawUrl.toLowerCase().includes('.mov'));
-        const resolvedUri = isExternal
-            ? rawUrl
-            : rawUrl.startsWith('http')
-                ? rawUrl
-                : `${API_HOST}${rawUrl.startsWith('/') ? '' : '/'}${rawUrl}`;
-        const thumbnail = isExternal ? getVideoThumbnail(rawUrl) : resolvedUri;
+        const resolveLocalUri = (url: string) => {
+            const trimmed = url.trim();
+            if (/^https?:\/\//i.test(trimmed)) return encodeURI(trimmed);
+            if (trimmed.startsWith('/storage/')) return encodeURI(`${API_HOST}${trimmed}`);
+            if (trimmed.startsWith('storage/')) return encodeURI(`${API_HOST}/${trimmed}`);
+            if (trimmed.startsWith('/')) return encodeURI(`${API_HOST}${trimmed}`);
+            return encodeURI(`${API_HOST}/storage/${trimmed}`);
+        };
+
+        const plannedRaw = (pe.videoUrl || '').trim();
+        const exerciseCandidates = [
+            (pe.exercise?.videoUrl || '').trim(),
+            (fullExerciseDef?.videoUrl || '').trim(),
+        ].filter(Boolean);
+
+        let mediaUrl: string | null = null;
+        let mediaIsMp4 = false;
+        let externalUrl: string | null = null;
+
+        // 1. Evaluar media base del ejercicio (revisa tanto pe.exercise como el catálogo global)
+        for (const candidate of exerciseCandidates) {
+            if (isExternalVideoLink(candidate)) {
+                if (!externalUrl) externalUrl = candidate;
+            } else if (!mediaUrl) {
+                mediaUrl = resolveLocalUri(candidate);
+                mediaIsMp4 = candidate.toLowerCase().includes('.mp4') || candidate.toLowerCase().includes('.mov');
+            }
+        }
+
+        // 2. Evaluar link/video personalizado asignado en el plan
+        if (plannedRaw) {
+            if (isExternalVideoLink(plannedRaw)) {
+                externalUrl = plannedRaw;
+            } else if (!mediaUrl) {
+                mediaUrl = resolveLocalUri(plannedRaw);
+                mediaIsMp4 = plannedRaw.toLowerCase().includes('.mp4') || plannedRaw.toLowerCase().includes('.mov');
+            }
+        }
+
+        if (!mediaUrl && !externalUrl) return empty;
+
+        const primaryRaw = plannedRaw || exerciseCandidates[0] || '';
+        const primaryIsExternal = isExternalVideoLink(primaryRaw);
+        const primaryVideoUrl = primaryIsExternal ? primaryRaw : resolveLocalUri(primaryRaw);
+        const thumbnail = mediaUrl || (externalUrl ? getVideoThumbnail(externalUrl) : null);
 
         return {
-            rawUrl,
-            videoUrl: resolvedUri,
-            isExternal,
-            isMp4,
-            thumbnail
+            rawUrl: primaryRaw,
+            videoUrl: primaryVideoUrl,
+            isExternal: primaryIsExternal,
+            isMp4: mediaIsMp4,
+            thumbnail,
+            mediaUrl,
+            mediaIsMp4,
+            externalUrl,
         };
     }, [allExercises]);
 
@@ -538,23 +594,37 @@ export default function WorkoutScreen() {
 
     // Finish session handler
     const confirmFinish = async () => {
-        if (!activePlan || activeSessionDay === null) return;
+        if (isSaving) return;
+        const targetPlanId = activePlanId || activePlan?.id;
+        if (!targetPlanId || activeSessionDay === null) {
+            showToast.error('No se encontró el plan o día activo de la sesión.');
+            return;
+        }
         setIsSaving(true);
         try {
+            const parseNum = (val: any) => {
+                if (val === undefined || val === null || val === '') return 0;
+                const n = Number(String(val).trim().replace(',', '.'));
+                return Number.isFinite(n) ? n : 0;
+            };
+
             const exercises: ExerciseLog[] = Object.entries(sessionLogs).map(([exId, sets]) => ({
                 exerciseId: exId,
-                setLogs: sets.map((s: any) => ({
+                setLogs: (sets || []).map((s: any) => ({
                     ...s,
-                    reps: Number(s.reps) || 0,
-                    weight: Number(s.weight) || 0,
-                    weightLb: Number(s.weightLb) || 0
+                    reps: Math.max(0, Math.round(parseNum(s.reps))),
+                    weight: Math.max(0, Math.round(parseNum(s.weight) * 100) / 100),
+                    weightLb: Math.max(0, Math.round(parseNum(s.weightLb) * 100) / 100),
                 }))
             }));
 
-            const startDate = sessionStartTime ? new Date(sessionStartTime) : new Date();
-            const durationMinutes = sessionStartTime 
-                ? Math.min(180, Math.max(1, Math.floor((Date.now() - sessionStartTime) / 60000))) 
-                : undefined;
+            const parsedStartTime = sessionStartTime && Number.isFinite(Number(sessionStartTime))
+                ? new Date(Number(sessionStartTime))
+                : new Date();
+            const startDate = isNaN(parsedStartTime.getTime()) ? new Date() : parsedStartTime;
+            const durationMinutes = sessionStartTime && Number.isFinite(Number(sessionStartTime))
+                ? Math.min(180, Math.max(1, Math.floor((Date.now() - Number(sessionStartTime)) / 60000)))
+                : 1;
 
             const dayLog = {
                 dayNumber: activeSessionDay,
@@ -567,7 +637,7 @@ export default function WorkoutScreen() {
                 }]
             };
 
-            await saveLog(activePlan.id, dayLog);
+            await saveLog(String(targetPlanId), dayLog);
             await finishWorkoutSession();
 
             // Clear rest timer on session completion
@@ -575,11 +645,12 @@ export default function WorkoutScreen() {
             restTimerEndTimeRef.current = null;
             setIsRestTimerRunning(false);
 
-            showToast.success('¡Sesión finalizada y registrada correctamente!');
             router.replace('/(tabs)');
         } catch (error: any) {
             console.error('Error al guardar la sesión de entrenamiento:', error);
-            showToast.error(error?.message || 'Error al guardar la sesión de entrenamiento');
+            if (!error?.toastShown) {
+                showToast.error(error?.message || 'Error al guardar la sesión de entrenamiento');
+            }
         } finally {
             setIsSaving(false);
         }
@@ -747,9 +818,9 @@ export default function WorkoutScreen() {
         return (
             <View style={workoutStyles.container}>
                 {/* Header Superior */}
-                <View style={[workoutStyles.topNav, { paddingTop: Math.max(insets.top, 16) + 8 }]}>
+                <View style={workoutStyles.topNav}>
                     <TouchableOpacity onPress={() => router.replace('/(tabs)')} style={workoutStyles.backIconBtn}>
-                        <ArrowLeft size={22} color="#FFFFFF" />
+                        <ArrowLeft size={20} color="#FFFFFF" />
                     </TouchableOpacity>
                     <View style={{ flex: 1, marginLeft: 8 }}>
                         <Text style={workoutStyles.topNavTitle}>Tus Planes</Text>
@@ -759,7 +830,7 @@ export default function WorkoutScreen() {
 
                 <ScrollView
                     showsVerticalScrollIndicator={false}
-                    contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 12, paddingBottom: 100 }}
+                    contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 8, paddingBottom: 100 }}
                     refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#2563EB" />}
                 >
                     {/* Selector de Meses/Planes */}
@@ -845,7 +916,7 @@ export default function WorkoutScreen() {
                                                                         {pe.exercise?.name}
                                                                     </Text>
                                                                     <Text style={workoutStyles.previewExerciseSets}>
-                                                                        {pe.sets} × {pe.minReps}-{pe.maxReps}
+                                                                        {pe.sets} × {pe.minReps}-{pe.maxReps}{pe.rir !== undefined && pe.rir !== null && pe.rir !== '' ? ` • RIR ${pe.rir}` : ''}
                                                                     </Text>
                                                                 </View>
                                                             ))}
@@ -860,7 +931,7 @@ export default function WorkoutScreen() {
                                                             {pe.exercise?.name}
                                                         </Text>
                                                         <Text style={workoutStyles.previewExerciseSets}>
-                                                            {pe.sets} × {pe.minReps}-{pe.maxReps}
+                                                            {pe.sets} × {pe.minReps}-{pe.maxReps}{pe.rir !== undefined && pe.rir !== null && pe.rir !== '' ? ` • RIR ${pe.rir}` : ''}
                                                         </Text>
                                                     </View>
                                                 );
@@ -894,9 +965,9 @@ export default function WorkoutScreen() {
     return (
         <View style={workoutStyles.container}>
             {/* Top Navigation Bar */}
-            <View style={[workoutStyles.topNav, { paddingTop: Math.max(insets.top, 16) + 4 }]}>
+            <View style={workoutStyles.topNav}>
                 <TouchableOpacity onPress={() => router.replace('/(tabs)')} style={workoutStyles.backIconBtn}>
-                    <ArrowLeft size={22} color="#FFFFFF" />
+                    <ArrowLeft size={20} color="#FFFFFF" />
                 </TouchableOpacity>
 
                 <View style={{ flex: 1, marginHorizontal: 8 }}>
@@ -1084,7 +1155,7 @@ export default function WorkoutScreen() {
                                             workoutStyles.seqSeriesText,
                                             isSelected && workoutStyles.seqSeriesTextActive
                                         ]}>
-                                            {ex.sets || 3} SERIES
+                                            {ex.sets || 3} SERIES{ex.rir !== undefined && ex.rir !== null && ex.rir !== '' ? ` • RIR ${ex.rir}` : ''}
                                         </Text>
                                     </TouchableOpacity>
                                 );
@@ -1270,15 +1341,25 @@ export default function WorkoutScreen() {
                     <View style={workoutStyles.exerciseMainCard}>
                         {/* Header */}
                         <View style={workoutStyles.exerciseCardHeader}>
-                            <Text style={[
-                                workoutStyles.exercisePrimaryTag,
-                                currentGroup?.isGroup && { color: currentGroup.items.length >= 3 ? '#10B981' : '#EF4444' }
-                            ]}>
-                                {currentGroup?.isGroup
-                                    ? `EJERCICIO A${currentSubIdx + 1} DE LA ${currentGroup.items.length >= 3 ? 'TRISERIE' : 'BISERIE'}`
-                                    : `EJERCICIO PRINCIPAL #${activeExerciseIndex + 1}`
-                                }
-                            </Text>
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap', flex: 1 }}>
+                                <Text style={[
+                                    workoutStyles.exercisePrimaryTag,
+                                    currentGroup?.isGroup && { color: currentGroup.items.length >= 3 ? '#10B981' : '#EF4444' }
+                                ]}>
+                                    {currentGroup?.isGroup
+                                        ? `EJERCICIO A${currentSubIdx + 1} DE LA ${currentGroup.items.length >= 3 ? 'TRISERIE' : 'BISERIE'}`
+                                        : `EJERCICIO PRINCIPAL #${activeExerciseIndex + 1}`
+                                    }
+                                </Text>
+                                {activeExercise.rir !== undefined && activeExercise.rir !== null && activeExercise.rir !== '' && (
+                                    <View style={workoutStyles.rirPrimaryBadge}>
+                                        <Zap size={11} color="#F59E0B" fill="#F59E0B" />
+                                        <Text style={workoutStyles.rirPrimaryBadgeText}>
+                                            RIR {activeExercise.rir}
+                                        </Text>
+                                    </View>
+                                )}
+                            </View>
                             <TouchableOpacity
                                 onPress={() => setInfoModalExercise(activeExercise)}
                                 style={{ padding: 4 }}
@@ -1292,7 +1373,7 @@ export default function WorkoutScreen() {
                             {activeExercise.exercise?.name}
                         </Text>
                         <Text style={workoutStyles.exerciseSubtitle}>
-                            {activeExercise.exercise?.muscleGroup || 'Grupo Principal'} • Objetivo: {activeExercise.sets} × {activeExercise.minReps}-{activeExercise.maxReps}
+                            {activeExercise.exercise?.muscleGroup || 'Grupo Principal'} • Objetivo: {activeExercise.sets} × {activeExercise.minReps}-{activeExercise.maxReps}{activeExercise.rir !== undefined && activeExercise.rir !== null && activeExercise.rir !== '' ? ` • RIR ${activeExercise.rir}` : ''}
                         </Text>
 
                         {/* Special Instruction if set by coach */}
@@ -1305,16 +1386,149 @@ export default function WorkoutScreen() {
                             </View>
                         ) : null}
 
-                        {/* Visual / Video / Carátula con reproducción automática o miniatura */}
+                        {/* Visual / GIF / Video directo + Link externo (slider si existen ambos) */}
                         {(() => {
                             const activeMedia = getExerciseMedia(activeExercise);
+                            const hasMedia = !!activeMedia.mediaUrl;
+                            const hasExternal = !!activeMedia.externalUrl;
 
-                            // 1. Link de video externo (YouTube, Instagram, TikTok, etc.) -> Miniatura como antes
-                            if (activeMedia.isExternal && activeMedia.rawUrl) {
+                            const goToMediaSlide = (idx: number) => {
+                                setMediaSlideIndex(idx);
+                                mediaSliderRef.current?.scrollTo({ x: idx * mediaSliderWidth, animated: true });
+                            };
+
+                            if (hasMedia && hasExternal && activeMedia.mediaUrl && activeMedia.externalUrl) {
+                                return (
+                                    <View
+                                        style={workoutStyles.mediaSliderContainer}
+                                        onLayout={(e) => {
+                                            const w = e.nativeEvent.layout.width;
+                                            if (w > 0 && Math.abs(w - mediaSliderWidth) > 1) {
+                                                setMediaSliderWidth(w);
+                                            }
+                                        }}
+                                    >
+                                        {/* Selector compacto GIF / Video */}
+                                        <View style={workoutStyles.mediaSliderTabs}>
+                                            <TouchableOpacity
+                                                style={[
+                                                    workoutStyles.mediaSliderTab,
+                                                    mediaSlideIndex === 0 && workoutStyles.mediaSliderTabActive,
+                                                ]}
+                                                onPress={() => goToMediaSlide(0)}
+                                                activeOpacity={0.8}
+                                            >
+                                                <Text
+                                                    style={[
+                                                        workoutStyles.mediaSliderTabText,
+                                                        mediaSlideIndex === 0 && workoutStyles.mediaSliderTabTextActive,
+                                                    ]}
+                                                >
+                                                    GIF
+                                                </Text>
+                                            </TouchableOpacity>
+                                            <TouchableOpacity
+                                                style={[
+                                                    workoutStyles.mediaSliderTab,
+                                                    mediaSlideIndex === 1 && workoutStyles.mediaSliderTabActive,
+                                                ]}
+                                                onPress={() => goToMediaSlide(1)}
+                                                activeOpacity={0.8}
+                                            >
+                                                <Text
+                                                    style={[
+                                                        workoutStyles.mediaSliderTabText,
+                                                        mediaSlideIndex === 1 && workoutStyles.mediaSliderTabTextActive,
+                                                    ]}
+                                                >
+                                                    Video
+                                                </Text>
+                                            </TouchableOpacity>
+                                        </View>
+
+                                        {/* Slider horizontal */}
+                                        <ScrollView
+                                            ref={mediaSliderRef}
+                                            horizontal
+                                            pagingEnabled
+                                            showsHorizontalScrollIndicator={false}
+                                            nestedScrollEnabled
+                                            scrollEventThrottle={16}
+                                            onMomentumScrollEnd={(e) => {
+                                                const w = e.nativeEvent.layoutMeasurement.width || mediaSliderWidth;
+                                                const idx = Math.round(e.nativeEvent.contentOffset.x / w);
+                                                if (idx !== mediaSlideIndex) setMediaSlideIndex(idx);
+                                            }}
+                                        >
+                                            {/* Slide 0: GIF o video directo */}
+                                            <View style={[workoutStyles.mediaWrapper, { width: mediaSliderWidth, marginVertical: 0 }]}>
+                                                {activeMedia.mediaIsMp4 ? (
+                                                    <SafeVideo
+                                                        key={activeMedia.mediaUrl}
+                                                        sourceUri={activeMedia.mediaUrl}
+                                                        style={workoutStyles.videoPlayerStyle}
+                                                        contentFit="contain"
+                                                        isLooping={true}
+                                                    />
+                                                ) : (
+                                                    <Image
+                                                        key={activeMedia.mediaUrl}
+                                                        source={{ uri: activeMedia.mediaUrl }}
+                                                        style={workoutStyles.videoPlayerStyle}
+                                                        contentFit="contain"
+                                                        autoplay={true}
+                                                    />
+                                                )}
+                                            </View>
+
+                                            {/* Slide 1: Link de video externo */}
+                                            <View style={[workoutStyles.mediaWrapper, { width: mediaSliderWidth, marginVertical: 0 }]}>
+                                                <ExternalVideoCard
+                                                    url={activeMedia.externalUrl}
+                                                    variant="full"
+                                                    style={[workoutStyles.externalVideoCardStyle, { height: 220 }]}
+                                                />
+                                            </View>
+                                        </ScrollView>
+
+                                        {/* Indicadores (dots) */}
+                                        <View style={workoutStyles.mediaSliderDots}>
+                                            <View style={[workoutStyles.mediaSliderDot, mediaSlideIndex === 0 && workoutStyles.mediaSliderDotActive]} />
+                                            <View style={[workoutStyles.mediaSliderDot, mediaSlideIndex === 1 && workoutStyles.mediaSliderDotActive]} />
+                                        </View>
+                                    </View>
+                                );
+                            }
+
+                            if (hasMedia && activeMedia.mediaUrl) {
+                                return (
+                                    <View style={workoutStyles.mediaWrapper}>
+                                        {activeMedia.mediaIsMp4 ? (
+                                            <SafeVideo
+                                                key={activeMedia.mediaUrl}
+                                                sourceUri={activeMedia.mediaUrl}
+                                                style={workoutStyles.videoPlayerStyle}
+                                                contentFit="contain"
+                                                isLooping={true}
+                                            />
+                                        ) : (
+                                            <Image
+                                                key={activeMedia.mediaUrl}
+                                                source={{ uri: activeMedia.mediaUrl }}
+                                                style={workoutStyles.videoPlayerStyle}
+                                                contentFit="contain"
+                                                autoplay={true}
+                                            />
+                                        )}
+                                    </View>
+                                );
+                            }
+
+                            if (hasExternal && activeMedia.externalUrl) {
                                 return (
                                     <View style={workoutStyles.mediaWrapper}>
                                         <ExternalVideoCard
-                                            url={activeMedia.rawUrl}
+                                            url={activeMedia.externalUrl}
                                             variant="full"
                                             style={workoutStyles.externalVideoCardStyle}
                                         />
@@ -1322,37 +1536,7 @@ export default function WorkoutScreen() {
                                 );
                             }
 
-                            // 2. Video directo (.mp4, .mov) -> SafeVideo con reproducción automática al estar seleccionado
-                            if (activeMedia.isMp4 && activeMedia.videoUrl) {
-                                return (
-                                    <View style={workoutStyles.mediaWrapper}>
-                                        <SafeVideo
-                                            key={activeMedia.videoUrl}
-                                            sourceUri={activeMedia.videoUrl}
-                                            style={workoutStyles.videoPlayerStyle}
-                                            contentFit="contain"
-                                            isLooping={true}
-                                        />
-                                    </View>
-                                );
-                            }
-
-                            // 3. GIF o imagen de carátula -> Image con autoplay
-                            if (activeMedia.videoUrl) {
-                                return (
-                                    <View style={workoutStyles.mediaWrapper}>
-                                        <Image
-                                            key={activeMedia.videoUrl}
-                                            source={{ uri: activeMedia.videoUrl }}
-                                            style={workoutStyles.videoPlayerStyle}
-                                            contentFit="contain"
-                                            autoplay={true}
-                                        />
-                                    </View>
-                                );
-                            }
-
-                            // 4. Si no tiene video ni carátula -> Cuadro demostrativo con botón de YouTube
+                            // 3. Si no tiene video ni carátula -> Cuadro demostrativo con botón de YouTube
                             return (
                                 <View style={workoutStyles.demoVisualContainer}>
                                     <View style={workoutStyles.demoVisualOverlay}>
@@ -1439,6 +1623,14 @@ export default function WorkoutScreen() {
                 <View style={workoutStyles.setsCard}>
                     <View style={workoutStyles.setsHeaderRow}>
                         <Text style={workoutStyles.setsHeaderTitle}>Series de Trabajo</Text>
+                        {activeExercise.rir !== undefined && activeExercise.rir !== null && activeExercise.rir !== '' && (
+                            <View style={workoutStyles.rirHeaderBadge}>
+                                <Zap size={11} color="#F59E0B" fill="#F59E0B" />
+                                <Text style={workoutStyles.rirHeaderBadgeText}>
+                                    Objetivo: RIR {activeExercise.rir}
+                                </Text>
+                            </View>
+                        )}
                     </View>
 
                     {/* Set Rows con inputs de peso (KG), peso (LB) y reps como antes */}
@@ -1632,14 +1824,30 @@ export default function WorkoutScreen() {
                     </TouchableOpacity>
 
                     <TouchableOpacity
-                        style={[workoutStyles.secondaryDarkBtn, { borderColor: 'rgba(249, 115, 22, 0.4)', backgroundColor: 'rgba(249, 115, 22, 0.12)' }]}
+                        style={[
+                            workoutStyles.secondaryDarkBtn,
+                            { borderColor: 'rgba(249, 115, 22, 0.4)', backgroundColor: 'rgba(249, 115, 22, 0.12)' },
+                            isSaving && { opacity: 0.7 }
+                        ]}
                         onPress={handlePromptFinishSession}
+                        disabled={isSaving}
                         activeOpacity={0.8}
                     >
-                        <Flag size={16} color="#F97316" style={{ marginRight: 6 }} />
-                        <Text style={[workoutStyles.secondaryDarkBtnText, { color: '#F97316', fontWeight: '800' }]}>
-                            Terminar Sesión
-                        </Text>
+                        {isSaving ? (
+                            <>
+                                <ActivityIndicator size="small" color="#F97316" style={{ marginRight: 6 }} />
+                                <Text style={[workoutStyles.secondaryDarkBtnText, { color: '#F97316', fontWeight: '800' }]}>
+                                    Guardando...
+                                </Text>
+                            </>
+                        ) : (
+                            <>
+                                <Flag size={16} color="#F97316" style={{ marginRight: 6 }} />
+                                <Text style={[workoutStyles.secondaryDarkBtnText, { color: '#F97316', fontWeight: '800' }]}>
+                                    Terminar Sesión
+                                </Text>
+                            </>
+                        )}
                     </TouchableOpacity>
                 </View>
             </View>
@@ -1697,7 +1905,7 @@ export default function WorkoutScreen() {
                                 {infoModalExercise?.exercise?.name}
                             </Text>
                             <Text style={{ color: colors.primary, fontSize: 13, fontWeight: '700', marginBottom: 12 }}>
-                                {infoModalExercise?.exercise?.muscleGroup} • {infoModalExercise?.sets} Series × {infoModalExercise?.minReps}-{infoModalExercise?.maxReps} Reps
+                                {infoModalExercise?.exercise?.muscleGroup} • {infoModalExercise?.sets} Series × {infoModalExercise?.minReps}-{infoModalExercise?.maxReps} Reps{infoModalExercise?.rir !== undefined && infoModalExercise?.rir !== null && infoModalExercise?.rir !== '' ? ` • RIR ${infoModalExercise?.rir}` : ''}
                             </Text>
                             {infoModalExercise?.instruction ? (
                                 <Text style={{ color: colors.text, fontSize: 13, lineHeight: 20 }}>
@@ -1851,30 +2059,30 @@ const getWorkoutStyles = (colors: any, mode: 'dark' | 'light') => StyleSheet.cre
     topNav: {
         flexDirection: 'row',
         alignItems: 'center',
-        paddingHorizontal: 16,
-        paddingBottom: 12,
+        paddingHorizontal: 14,
+        paddingVertical: 8,
         backgroundColor: mode === 'dark' ? '#0B132B' : colors.surface,
         borderBottomWidth: 1,
         borderBottomColor: mode === 'dark' ? '#1E293B' : colors.border,
     },
     backIconBtn: {
-        width: 36,
-        height: 36,
-        borderRadius: 18,
+        width: 32,
+        height: 32,
+        borderRadius: 16,
         backgroundColor: mode === 'dark' ? '#1E293B' : colors.surface_container_low || '#E2E8F0',
         alignItems: 'center',
         justifyContent: 'center',
     },
     topNavTitle: {
-        fontSize: 16,
+        fontSize: 15,
         fontWeight: '800',
         color: colors.text,
     },
     topNavSubtitle: {
-        fontSize: 12,
+        fontSize: 11,
         color: colors.textMuted,
         fontWeight: '500',
-        marginTop: 2,
+        marginTop: 1,
     },
     headerTimerBadge: {
         flexDirection: 'row',
@@ -2320,12 +2528,59 @@ const getWorkoutStyles = (colors: any, mode: 'dark' | 'light') => StyleSheet.cre
         fontStyle: 'italic',
     },
     mediaWrapper: {
-        marginVertical: 14,
+        marginVertical: 12,
         borderRadius: 14,
         overflow: 'hidden',
         backgroundColor: '#000000',
         borderWidth: 1,
         borderColor: mode === 'dark' ? '#1E293B' : colors.border,
+    },
+    mediaSliderContainer: {
+        marginVertical: 10,
+    },
+    mediaSliderTabs: {
+        flexDirection: 'row',
+        backgroundColor: mode === 'dark' ? '#0B132B' : '#E2E8F0',
+        borderRadius: 10,
+        padding: 3,
+        marginBottom: 8,
+        borderWidth: 1,
+        borderColor: mode === 'dark' ? '#1E293B' : colors.border,
+    },
+    mediaSliderTab: {
+        flex: 1,
+        paddingVertical: 6,
+        borderRadius: 8,
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    mediaSliderTabActive: {
+        backgroundColor: '#2563EB',
+    },
+    mediaSliderTabText: {
+        fontSize: 12,
+        fontWeight: '700',
+        color: colors.textMuted,
+    },
+    mediaSliderTabTextActive: {
+        color: '#FFFFFF',
+    },
+    mediaSliderDots: {
+        flexDirection: 'row',
+        justifyContent: 'center',
+        alignItems: 'center',
+        gap: 6,
+        marginTop: 8,
+    },
+    mediaSliderDot: {
+        width: 6,
+        height: 6,
+        borderRadius: 3,
+        backgroundColor: mode === 'dark' ? '#334155' : '#CBD5E1',
+    },
+    mediaSliderDotActive: {
+        width: 18,
+        backgroundColor: '#38BDF8',
     },
     externalVideoCardStyle: {
         width: '100%',
@@ -2489,6 +2744,39 @@ const getWorkoutStyles = (colors: any, mode: 'dark' | 'light') => StyleSheet.cre
         fontSize: 16,
         fontWeight: '800',
         color: colors.text,
+    },
+    rirPrimaryBadge: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 4,
+        backgroundColor: 'rgba(245, 158, 11, 0.15)',
+        borderWidth: 1,
+        borderColor: 'rgba(245, 158, 11, 0.4)',
+        paddingHorizontal: 8,
+        paddingVertical: 2,
+        borderRadius: 6,
+    },
+    rirPrimaryBadgeText: {
+        fontSize: 11,
+        fontWeight: '800',
+        color: '#F59E0B',
+        letterSpacing: 0.3,
+    },
+    rirHeaderBadge: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 4,
+        backgroundColor: 'rgba(245, 158, 11, 0.12)',
+        borderWidth: 1,
+        borderColor: 'rgba(245, 158, 11, 0.35)',
+        paddingHorizontal: 8,
+        paddingVertical: 3,
+        borderRadius: 8,
+    },
+    rirHeaderBadgeText: {
+        fontSize: 11,
+        fontWeight: '700',
+        color: '#F59E0B',
     },
     setRowCard: {
         backgroundColor: mode === 'dark' ? 'rgba(15, 23, 42, 0.6)' : '#F8FAFC',

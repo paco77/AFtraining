@@ -55,6 +55,7 @@ export interface MealFood {
     base_protein?: number;
     base_carbs?: number;
     base_fat?: number;
+    option?: number; // 1 | 2
 }
 
 export interface NutritionPlanMeal {
@@ -62,6 +63,13 @@ export interface NutritionPlanMeal {
     name: string; // Ej: Desayuno, Almuerzo, Cena
     time?: string; // Hora opcional
     foods: MealFood[];
+    foods_option_1?: MealFood[];
+    foods_option_2?: MealFood[];
+    has_option_2?: boolean;
+    meets_rule?: boolean;
+    comparison?: any;
+    totals_option_1?: { calories: number; protein: number; carbs: number; fat: number; count: number };
+    totals_option_2?: { calories: number; protein: number; carbs: number; fat: number; count: number };
 }
 
 export interface NutritionPlan {

@@ -3,6 +3,7 @@ import { DayLog, MonthlyPlan, MONTHS, SetLog } from '@/constants/PlanTypes';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { showToast } from '@/services/toast';
 import { formatToLocalISO } from '@/services/dateUtils';
+import { isExternalVideoLink } from '@/services/videoLinks';
 import NetInfo from '@react-native-community/netinfo';
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { Platform } from 'react-native';
@@ -137,16 +138,23 @@ const mapApiPlanToFrontend = (apiPlan: any): MonthlyPlan => {
             })(),
             targetVolumes: td.target_volumes || {},
             comment: td.comment,
-            exercises: (td.planned_exercises || td.exercises || td.plannedExercises || []).map((pe: any) => ({
-                id: pe.id ? String(pe.id) : undefined,
-                exercise: mapApiExerciseToFrontend(pe.exercise || {}),
-                sets: pe.sets || 0,
-                minReps: pe.min_reps || 0,
-                maxReps: pe.max_reps || 0,
-                instruction: pe.instruction,
-                videoUrl: pe.video_url || pe.videoUrl || undefined,
-                supersetId: pe.superset_id || pe.supersetId
-            }))
+            exercises: (td.planned_exercises || td.exercises || td.plannedExercises || []).map((pe: any) => {
+                const mappedExercise = mapApiExerciseToFrontend(pe.exercise || {});
+                const rawPeVideo = (pe.video_url || pe.videoUrl || '').trim();
+                const baseExVideo = (mappedExercise.videoUrl || '').trim();
+                const isAutoCopiedGif = !!rawPeVideo && !!baseExVideo && rawPeVideo === baseExVideo && !isExternalVideoLink(rawPeVideo);
+                return {
+                    id: pe.id ? String(pe.id) : undefined,
+                    exercise: mappedExercise,
+                    sets: pe.sets || 0,
+                    minReps: pe.min_reps || 0,
+                    maxReps: pe.max_reps || 0,
+                    instruction: pe.instruction,
+                    videoUrl: isAutoCopiedGif ? undefined : (rawPeVideo || undefined),
+                    supersetId: pe.superset_id || pe.supersetId,
+                    rir: pe.rir !== undefined && pe.rir !== null ? pe.rir : undefined
+                };
+            })
         })),
         logs: apiPlan.logs || []
     };
@@ -278,12 +286,18 @@ export function PlanProvider({ children }: { children: React.ReactNode }) {
                         max_reps: Number(ex.maxReps) || 0,
                         instruction: ex.instruction,
                         video_url: ex.videoUrl,
-                        superset_id: ex.supersetId
+                        superset_id: ex.supersetId,
+                        rir: ex.rir !== undefined && ex.rir !== null && ex.rir !== '' ? String(ex.rir) : null
                     }))
                 }))
             };
             const response = await api.post('plans', payload);
-            setPlans(prev => [...prev, mapApiPlanToFrontend(response.data.data)]);
+            const created = mapApiPlanToFrontend(response.data.data);
+            setPlans(prev =>
+                prev.some(p => String(p.id) === String(created.id))
+                    ? prev.map(p => (String(p.id) === String(created.id) ? created : p))
+                    : [...prev, created]
+            );
             showToast.success('Plan creado con éxito');
         } catch (error) {
             showToast.error('Error al crear plan');
@@ -317,13 +331,18 @@ export function PlanProvider({ children }: { children: React.ReactNode }) {
                         max_reps: Number(ex.maxReps) || 0,
                         instruction: ex.instruction,
                         video_url: ex.videoUrl,
-                        superset_id: ex.supersetId
+                        superset_id: ex.supersetId,
+                        rir: ex.rir !== undefined && ex.rir !== null && ex.rir !== '' ? String(ex.rir) : null
                     }))
                 }))
             };
-            await api.put(`plans/${planId}`, payload);
+            const response = await api.put(`plans/${planId}`, payload);
+            if (response.data?.data) {
+                const updated = mapApiPlanToFrontend(response.data.data);
+                setPlans(prev => prev.map(p => (String(p.id) === String(updated.id) ? updated : p)));
+            }
             showToast.success('Plan actualizado');
-            fetchPlans();
+            await fetchPlans();
         } catch (error) {
             showToast.error('Error al actualizar plan');
             console.error(error);
@@ -498,57 +517,78 @@ export function PlanProvider({ children }: { children: React.ReactNode }) {
     }, []);
 
     const saveLog = useCallback(async (planId: string, log: DayLog) => {
-        let payload: any;
+        let payload: any = null;
         try {
             const plan = plans.find(p => String(p.id) === String(planId));
             const day = plan?.days.find(d => Number(d.dayNumber) === Number(log.dayNumber));
 
             if (!day?.id) {
-                showToast.error('No se encontró el ID del día');
-                throw new Error('No se encontró el ID del día de entrenamiento');
+                const err: any = new Error('No se encontró el ID del día de entrenamiento. Recarga el plan e intenta de nuevo.');
+                err.isLocalValidation = true;
+                throw err;
             }
 
+            const parseSafeNumber = (val: any): number => {
+                if (val === undefined || val === null || val === '') return 0;
+                const cleaned = typeof val === 'string' ? val.trim().replace(',', '.') : val;
+                const n = Number(cleaned);
+                return Number.isFinite(n) ? n : 0;
+            };
+
             const rawDate = log.sessions[0]?.date;
-            const startDate = rawDate ? new Date(rawDate) : new Date();
-            const duration = log.sessions[0]?.duration;
-            const endDate = duration
-                ? new Date(startDate.getTime() + duration * 60000)
+            const parsedStart = rawDate ? new Date(rawDate) : new Date();
+            const startDate = isNaN(parsedStart.getTime()) ? new Date() : parsedStart;
+
+            const rawDuration = log.sessions[0]?.duration;
+            const durationNum = rawDuration !== undefined && rawDuration !== null && Number.isFinite(Number(rawDuration))
+                ? Math.min(180, Math.max(1, Math.round(Number(rawDuration))))
+                : null;
+            const endDate = durationNum
+                ? new Date(startDate.getTime() + durationNum * 60000)
                 : startDate;
 
             const exercisesPayload = (log.sessions[0]?.exercises || [])
                 .map(exLog => {
-                    const pe = day.exercises?.find(e => 
-                        String(e.id) === String(exLog.exerciseId) || 
+                    const pe = day.exercises?.find(e =>
+                        String(e.id) === String(exLog.exerciseId) ||
                         String(e.exercise?.id) === String(exLog.exerciseId)
                     );
                     const safePlannedExId = pe?.id || exLog.exerciseId;
 
-                    return {
-                        planned_exercise_id: safePlannedExId,
-                        set_logs: (exLog.setLogs || [])
-                            .map((set, idx) => ({
+                    const setLogs = (exLog.setLogs || [])
+                        .map((set, idx) => {
+                            const weight = Math.max(0, Math.round(parseSafeNumber(set.weight) * 100) / 100);
+                            const weightLb = Math.max(0, Math.round(parseSafeNumber(set.weightLb) * 100) / 100);
+                            const reps = Math.max(0, Math.round(parseSafeNumber(set.reps)));
+                            return {
                                 set_number: idx + 1,
-                                weight: Number(set.weight) || 0,
-                                weight_lb: Number(set.weightLb) || 0,
-                                reps: Number(set.reps) || 0
-                            }))
-                            .filter(set => set.weight > 0 || set.reps > 0)
+                                weight,
+                                weight_lb: weightLb,
+                                reps,
+                            };
+                        })
+                        .filter(set => set.weight > 0 || set.weight_lb > 0 || set.reps > 0);
+
+                    return {
+                        planned_exercise_id: Number(safePlannedExId) || safePlannedExId,
+                        set_logs: setLogs,
                     };
                 })
-                .filter(ex => ex.set_logs.length > 0);
+                .filter(ex => ex.planned_exercise_id && ex.set_logs.length > 0);
 
             if (exercisesPayload.length === 0) {
-                showToast.warning('Debes registrar al menos una serie con repeticiones o peso para guardar la sesión.');
-                throw new Error('No hay series con repeticiones o peso registradas');
+                const err: any = new Error('Debes registrar al menos una serie con repeticiones o peso para guardar la sesión.');
+                err.isLocalValidation = true;
+                throw err;
             }
 
             payload = {
-                training_day_id: day.id,
+                training_day_id: Number(day.id) || day.id,
                 start_time: formatToLocalISO(startDate),
                 end_time: formatToLocalISO(endDate),
-                duration: duration,
-                comments: log.sessions[0]?.comment || '',
-                exercises: exercisesPayload
+                duration: durationNum,
+                comments: log.sessions[0]?.comment ? String(log.sessions[0].comment) : '',
+                exercises: exercisesPayload,
             };
 
             await api.post('workouts/bulk', payload);
@@ -556,13 +596,26 @@ export function PlanProvider({ children }: { children: React.ReactNode }) {
             fetchPlans();
             fetchHistory(); // Refresh history as well
         } catch (error: any) {
+            if (error?.isLocalValidation) {
+                showToast.warning(error.message);
+                error.toastShown = true;
+                throw error;
+            }
+
             const status = error.response?.status;
-            
-            // Check if it's a network error
-            if (error.message === 'Network Error' || !error.response || status === 0) {
+            const isNetworkError = Boolean(payload) && (
+                error.message === 'Network Error' ||
+                error.code === 'ERR_NETWORK' ||
+                error.code === 'ECONNABORTED' ||
+                (error.isAxiosError && (!error.response || status === 0))
+            );
+
+            // Solo encolar offline si payload es válido y realmente falló la red
+            if (isNetworkError) {
                 try {
                     const stored = await AsyncStorage.getItem(OFFLINE_WORKOUTS_KEY);
-                    const queue = stored ? JSON.parse(stored) : [];
+                    const parsedStored = stored ? JSON.parse(stored) : [];
+                    const queue = Array.isArray(parsedStored) ? parsedStored.filter(Boolean) : [];
                     queue.push(payload);
                     await AsyncStorage.setItem(OFFLINE_WORKOUTS_KEY, JSON.stringify(queue));
                     setPendingOfflineLogs(queue.length);
@@ -578,10 +631,16 @@ export function PlanProvider({ children }: { children: React.ReactNode }) {
             } else {
                 console.warn('[saveLog] Validation Error:', error.response?.data || error);
             }
-            
-            const errMsg = error.response?.data?.message || error.message || 'Error al guardar entrenamiento';
+
+            const validationDetails = error.response?.data?.errors
+                ? Object.values(error.response.data.errors).flat().join('\n')
+                : null;
+            const errMsg = validationDetails || error.response?.data?.message || error.message || 'Error al guardar entrenamiento';
             showToast.error(errMsg);
-            throw error;
+            const wrappedError: any = new Error(errMsg);
+            wrappedError.toastShown = true;
+            wrappedError.response = error.response;
+            throw wrappedError;
         }
     }, [plans, fetchPlans, fetchHistory]);
 
@@ -589,23 +648,45 @@ export function PlanProvider({ children }: { children: React.ReactNode }) {
         try {
             const stored = await AsyncStorage.getItem(OFFLINE_WORKOUTS_KEY);
             if (!stored) return;
-            const queue = JSON.parse(stored);
-            if (!Array.isArray(queue) || queue.length === 0) return;
+            const rawQueue = JSON.parse(stored);
+            if (!Array.isArray(rawQueue) || rawQueue.length === 0) return;
+
+            // Limpiar posibles entradas nulas o corruptas previas
+            const queue = rawQueue.filter(
+                (p: any) => p && p.training_day_id && Array.isArray(p.exercises) && p.exercises.length > 0
+            );
 
             let remainingQueue = [...queue];
             let syncedCount = 0;
 
-            for (const payload of queue) {
+            for (const item of queue) {
+                const sanitizedPayload = {
+                    ...item,
+                    training_day_id: Number(item.training_day_id) || item.training_day_id,
+                    duration: item.duration !== undefined && item.duration !== null && Number.isFinite(Number(item.duration))
+                        ? Math.max(1, Math.round(Number(item.duration)))
+                        : null,
+                    exercises: item.exercises.map((ex: any) => ({
+                        ...ex,
+                        set_logs: (ex.set_logs || []).map((s: any, idx: number) => ({
+                            set_number: Math.max(1, Math.round(Number(s.set_number) || idx + 1)),
+                            weight: Math.max(0, Math.round((Number(s.weight) || 0) * 100) / 100),
+                            weight_lb: Math.max(0, Math.round((Number(s.weight_lb) || 0) * 100) / 100),
+                            reps: Math.max(0, Math.round(Number(s.reps) || 0)),
+                        })),
+                    })),
+                };
+
                 try {
-                    await api.post('workouts/bulk', payload);
-                    remainingQueue = remainingQueue.filter(p => p !== payload);
+                    await api.post('workouts/bulk', sanitizedPayload);
+                    remainingQueue = remainingQueue.filter(p => p !== item);
                     syncedCount++;
                 } catch (error: any) {
                     // Only keep in queue if it's a network error, otherwise it might be a validation error 
                     // that will NEVER succeed, which would block the queue forever.
                     if (error.message !== 'Network Error' && error.response && error.response.status !== 0 && error.response.status < 500) {
                         console.error('Offline sync failed permanently for a log:', error.response.data);
-                        remainingQueue = remainingQueue.filter(p => p !== payload); // Remove it so it doesn't block
+                        remainingQueue = remainingQueue.filter(p => p !== item); // Remove it so it doesn't block
                     } else {
                         break; // Network still down or server error, stop trying the rest
                     }

@@ -8,6 +8,7 @@ export interface VideoPlatformInfo {
 }
 
 const DIRECT_MEDIA_REGEX = /\.(mp4|mov|m4v|webm|gif|jpe?g|png|webp)(\?|#|$)/i;
+const STORAGE_MEDIA_REGEX = /(\/storage\/|\/exercises\/videos\/|media\.giphy\.com|i\.giphy\.com|media\.tenor\.com)/i;
 
 /** Normalizes user input: trims and prepends https:// when missing. */
 export const normalizeVideoLink = (raw: string): string => {
@@ -31,7 +32,8 @@ export const isExternalVideoLink = (url?: string | null): boolean => {
     if (!url) return false;
     const value = url.trim();
     if (!/^https?:\/\//i.test(value)) return false;
-    return !DIRECT_MEDIA_REGEX.test(value);
+    if (DIRECT_MEDIA_REGEX.test(value) || STORAGE_MEDIA_REGEX.test(value)) return false;
+    return true;
 };
 
 export const getVideoPlatform = (url: string): VideoPlatformInfo => {

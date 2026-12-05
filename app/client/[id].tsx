@@ -8,6 +8,7 @@ import { formatDisplayDate, getSafeTimestamp } from '@/services/dateUtils';
 import { showToast } from '@/services/toast';
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
 import {
+    Apple,
     ArrowLeft,
     CalendarDays,
     ChevronDown,
@@ -52,6 +53,8 @@ export default function ClientDetails() {
     const [loadingHistory, setLoadingHistory] = useState(true);
     const [expandedPlan, setExpandedPlan] = useState<string | null>(null);
     const [expandedNutritionPlan, setExpandedNutritionPlan] = useState<string | null>(null);
+    const [trainingPlansOpen, setTrainingPlansOpen] = useState(false);
+    const [nutritionPlansOpen, setNutritionPlansOpen] = useState(false);
     const [isDeleting, setIsDeleting] = useState(false);
 
     const client = useMemo(() => clients.find(c => c.id === id), [clients, id]);
@@ -375,178 +378,330 @@ export default function ClientDetails() {
                     )}
                 </View>
 
-                {/* ── Planes de Entrenamiento ───────────────── */}
+                {/* ── Planes de Entrenamiento (Tarjeta Desplegable) ───────── */}
                 <View style={styles.section}>
-                    <Text style={styles.sectionTitle}>Planes de Entrenamiento</Text>
-                    {clientPlans.length > 0 ? clientPlans.map(plan => {
-                        const isExpanded = expandedPlan === plan.id;
-                        const totalEx = plan.days.reduce((s, d) => s + d.exercises.length, 0);
-                        const totalSessions = plan.logs?.reduce((s, l) => s + (l.sessions?.length ?? 0), 0) ?? 0;
-                        return (
-                            <View key={plan.id} style={styles.cpCard}>
-                                <TouchableOpacity
-                                    style={styles.cpHeader}
-                                    onPress={() => setExpandedPlan(isExpanded ? null : plan.id)}
-                                    activeOpacity={0.7}
-                                >
-                                    <View style={styles.cpIconBg}>
-                                        <CalendarDays size={20} color={colors.primary} />
-                                    </View>
-                                    <View style={{ flex: 1 }}>
-                                        <Text style={styles.cpTitle}>{plan.month} {plan.year}</Text>
-                                        <Text style={styles.cpSub}>{plan.splitType} · {plan.daysPerWeek} días/sem</Text>
-                                    </View>
-                                    <View style={styles.cpStatRow}>
-                                        <Dumbbell size={12} color={colors.primary} />
-                                        <Text style={styles.cpStatText}>{totalEx}</Text>
-                                        <Zap size={12} color={colors.accent || colors.primary} />
-                                        <Text style={styles.cpStatText}>{totalSessions}</Text>
-                                    </View>
-                                    {isExpanded ? <ChevronUp size={18} color={colors.textMuted} /> : <ChevronDown size={18} color={colors.textMuted} />}
-                                </TouchableOpacity>
+                    <View style={styles.collapsibleSectionCard}>
+                        <TouchableOpacity
+                            style={styles.collapsibleSectionHeader}
+                            onPress={() => setTrainingPlansOpen(prev => !prev)}
+                            activeOpacity={0.75}
+                        >
+                            <View style={styles.collapsibleSectionIcon}>
+                                <Dumbbell size={20} color={colors.primary} />
+                            </View>
+                            <View style={{ flex: 1 }}>
+                                <Text style={styles.collapsibleSectionTitle}>Planes de Entrenamiento</Text>
+                                <Text style={styles.collapsibleSectionSub}>
+                                    {clientPlans.length} {clientPlans.length === 1 ? 'plan asignado' : 'planes asignados'}
+                                </Text>
+                            </View>
+                            {trainingPlansOpen ? <ChevronUp size={20} color={colors.textMuted} /> : <ChevronDown size={20} color={colors.textMuted} />}
+                        </TouchableOpacity>
 
-                                {isExpanded && (
-                                    <View style={styles.cpDaysList}>
-                                        {plan.days.map(day => {
-                                            const dayLog = plan.logs?.find(l => l.dayNumber === day.dayNumber);
-                                            const sessCount = dayLog?.sessions?.length ?? 0;
-                                            return (
-                                                <View key={day.dayNumber} style={styles.cpDayRow}>
-                                                    <View style={styles.cpDayHeader}>
-                                                        <Text style={styles.cpDayLabel}>{day.label}</Text>
-                                                        {sessCount > 0 && (
-                                                            <View style={styles.cpSessBadge}>
-                                                                <Text style={styles.cpSessBadgeText}>{sessCount} ses.</Text>
+                        {trainingPlansOpen && (
+                            <View style={styles.collapsibleSectionBody}>
+                                {clientPlans.length > 0 ? clientPlans.map(plan => {
+                                    const isExpanded = String(expandedPlan) === String(plan.id);
+                                    const totalEx = plan.days.reduce((s, d) => s + d.exercises.length, 0);
+                                    const totalSessions = plan.logs?.reduce((s, l) => s + (l.sessions?.length ?? 0), 0) ?? 0;
+                                    return (
+                                        <View
+                                            key={plan.id}
+                                            style={[
+                                                styles.cpCard,
+                                                isExpanded && {
+                                                    backgroundColor: mode === 'dark' ? 'rgba(16, 185, 129, 0.10)' : 'rgba(16, 185, 129, 0.08)',
+                                                    borderColor: '#10B981',
+                                                    borderWidth: 1.5,
+                                                    borderLeftWidth: 4,
+                                                    borderLeftColor: '#10B981',
+                                                },
+                                            ]}
+                                        >
+                                            <TouchableOpacity
+                                                style={styles.cpHeader}
+                                                onPress={() => setExpandedPlan(isExpanded ? null : String(plan.id))}
+                                                activeOpacity={0.7}
+                                            >
+                                                <View
+                                                    style={[
+                                                        styles.cpIconBg,
+                                                        isExpanded && {
+                                                            backgroundColor: 'rgba(16, 185, 129, 0.18)',
+                                                            borderWidth: 1,
+                                                            borderColor: 'rgba(16, 185, 129, 0.45)',
+                                                        },
+                                                    ]}
+                                                >
+                                                    <CalendarDays size={20} color={isExpanded ? '#10B981' : colors.primary} />
+                                                </View>
+                                                <View style={{ flex: 1 }}>
+                                                    <Text style={[styles.cpTitle, isExpanded && { color: '#10B981' }]}>{plan.month} {plan.year}</Text>
+                                                    <Text style={styles.cpSub}>{plan.splitType} · {plan.daysPerWeek} días/sem</Text>
+                                                </View>
+                                                <View style={styles.cpStatRow}>
+                                                    <Dumbbell size={12} color={isExpanded ? '#10B981' : colors.primary} />
+                                                    <Text style={styles.cpStatText}>{totalEx}</Text>
+                                                    <Zap size={12} color={isExpanded ? '#10B981' : (colors.accent || colors.primary)} />
+                                                    <Text style={styles.cpStatText}>{totalSessions}</Text>
+                                                </View>
+                                                {isExpanded ? <ChevronUp size={18} color="#10B981" /> : <ChevronDown size={18} color={colors.textMuted} />}
+                                            </TouchableOpacity>
+
+                                            {isExpanded && (
+                                                <View style={styles.cpDaysList}>
+                                                    {plan.days.map(day => {
+                                                        const dayLog = plan.logs?.find(l => l.dayNumber === day.dayNumber);
+                                                        const sessCount = dayLog?.sessions?.length ?? 0;
+                                                        return (
+                                                            <View key={day.dayNumber} style={styles.cpDayRow}>
+                                                                <View style={styles.cpDayHeader}>
+                                                                    <Text style={styles.cpDayLabel}>{day.label}</Text>
+                                                                    {sessCount > 0 && (
+                                                                        <View style={styles.cpSessBadge}>
+                                                                            <Text style={styles.cpSessBadgeText}>{sessCount} ses.</Text>
+                                                                        </View>
+                                                                    )}
+                                                                </View>
+                                                                <View style={styles.cpDayChips}>
+                                                                    {day.muscleGroups.map(g => (
+                                                                        <View key={g} style={styles.cpDayChip}>
+                                                                            <Text style={styles.cpDayChipText}>{g}</Text>
+                                                                        </View>
+                                                                    ))}
+                                                                </View>
+                                                                {day.exercises.length > 0 && (
+                                                                    <View style={styles.cpExList}>
+                                                                        {day.exercises.map((pe, idx) => (
+                                                                            <Text key={pe.exercise.id || idx} style={styles.cpExText} numberOfLines={1}>
+                                                                                {idx + 1}. {pe.exercise.name} · {pe.sets}×{pe.minReps}-{pe.maxReps}
+                                                                            </Text>
+                                                                        ))}
+                                                                    </View>
+                                                                )}
                                                             </View>
-                                                        )}
-                                                    </View>
-                                                    <View style={styles.cpDayChips}>
-                                                        {day.muscleGroups.map(g => (
-                                                            <View key={g} style={styles.cpDayChip}>
-                                                                <Text style={styles.cpDayChipText}>{g}</Text>
+                                                        );
+                                                    })}
+                                                </View>
+                                            )}
+                                        </View>
+                                    );
+                                }) : (
+                                    <View style={styles.cpEmpty}>
+                                        <CalendarDays size={24} color={colors.textMuted} />
+                                        <Text style={styles.cpEmptyText}>No hay planes asignados</Text>
+                                    </View>
+                                )}
+                            </View>
+                        )}
+                    </View>
+                </View>
+
+                {/* ── Planes de Alimentación (Tarjeta Desplegable) ────────── */}
+                <View style={styles.section}>
+                    <View style={styles.collapsibleSectionCard}>
+                        <TouchableOpacity
+                            style={styles.collapsibleSectionHeader}
+                            onPress={() => setNutritionPlansOpen(prev => !prev)}
+                            activeOpacity={0.75}
+                        >
+                            <View style={styles.collapsibleSectionIcon}>
+                                <Apple size={20} color={colors.primary} />
+                            </View>
+                            <View style={{ flex: 1 }}>
+                                <Text style={styles.collapsibleSectionTitle}>Planes de Alimentación</Text>
+                                <Text style={styles.collapsibleSectionSub}>
+                                    {clientNutritionPlans.length} {clientNutritionPlans.length === 1 ? 'plan asignado' : 'planes asignados'}
+                                </Text>
+                            </View>
+                            {nutritionPlansOpen ? <ChevronUp size={20} color={colors.textMuted} /> : <ChevronDown size={20} color={colors.textMuted} />}
+                        </TouchableOpacity>
+
+                        {nutritionPlansOpen && (
+                            <View style={styles.collapsibleSectionBody}>
+                                {clientNutritionPlans.length > 0 ? clientNutritionPlans.map(plan => {
+                                    let parsedMeals: any[] = [];
+                                    if (Array.isArray(plan.meals)) {
+                                        parsedMeals = plan.meals;
+                                    } else if (typeof plan.meals === 'string') {
+                                        try { parsedMeals = JSON.parse(plan.meals); } catch (e) { }
+                                    } else if ((plan as any).meals_data && typeof (plan as any).meals_data === 'string') {
+                                        try { parsedMeals = JSON.parse((plan as any).meals_data); } catch (e) { }
+                                    }
+                                    const totalMeals = parsedMeals.length;
+                                    const dateText = plan.created_at ? new Date(plan.created_at).toLocaleDateString() : '';
+                                    const isExpanded = String(expandedNutritionPlan) === String(plan.id);
+                                    return (
+                                        <View
+                                            key={plan.id}
+                                            style={[
+                                                styles.cpCard,
+                                                isExpanded && {
+                                                    backgroundColor: mode === 'dark' ? 'rgba(16, 185, 129, 0.10)' : 'rgba(16, 185, 129, 0.08)',
+                                                    borderColor: '#10B981',
+                                                    borderWidth: 1.5,
+                                                    borderLeftWidth: 4,
+                                                    borderLeftColor: '#10B981',
+                                                },
+                                            ]}
+                                        >
+                                            <TouchableOpacity
+                                                style={styles.cpHeader}
+                                                onPress={() => setExpandedNutritionPlan(isExpanded ? null : String(plan.id))}
+                                                activeOpacity={0.7}
+                                            >
+                                                <View
+                                                    style={[
+                                                        styles.cpIconBg,
+                                                        isExpanded && {
+                                                            backgroundColor: 'rgba(16, 185, 129, 0.18)',
+                                                            borderWidth: 1,
+                                                            borderColor: 'rgba(16, 185, 129, 0.45)',
+                                                        },
+                                                    ]}
+                                                >
+                                                    <CalendarDays size={20} color={isExpanded ? '#10B981' : colors.primary} />
+                                                </View>
+                                                <View style={{ flex: 1 }}>
+                                                    <Text style={[styles.cpTitle, isExpanded && { color: '#10B981' }]}>Plan {dateText}</Text>
+                                                    <Text style={styles.cpSub}>{totalMeals} tiempos de comida</Text>
+                                                    {plan.tdee || plan.target_calories ? (
+                                                        <Text style={[styles.cpSub, { color: colors.text }]}>
+                                                            Gasto cal total: {plan.tdee || '--'} kcal | Objetivo: {plan.target_calories || '--'} kcal
+                                                        </Text>
+                                                    ) : null}
+                                                </View>
+                                                <View style={styles.cpStatRow}>
+                                                    <Text style={[styles.cpStatText, isExpanded && { color: '#10B981' }]}>{plan.total_calories} kcal</Text>
+                                                </View>
+
+                                                <View style={{ flexDirection: 'row', gap: 12, marginRight: 8 }}>
+                                                    <TouchableOpacity
+                                                        onPress={() => router.push({ pathname: '/client/nutrition/[id]', params: { id: String(client.id), planId: String(plan.id) } } as any)}
+                                                        hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                                                    >
+                                                        <Edit size={18} color={colors.textMuted} />
+                                                    </TouchableOpacity>
+                                                    <TouchableOpacity
+                                                        onPress={() => handleDeleteNutritionPlan(plan.id)}
+                                                        hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                                                    >
+                                                        <Trash2 size={18} color={colors.danger} />
+                                                    </TouchableOpacity>
+                                                </View>
+
+                                                {isExpanded ? <ChevronUp size={20} color="#10B981" /> : <ChevronDown size={20} color={colors.textMuted} />}
+                                            </TouchableOpacity>
+
+                                            {isExpanded && (
+                                                <View style={styles.cpDaysList}>
+                                                    {(plan.gender || plan.weight || plan.objective) && (
+                                                        <View style={styles.planDetailsContainer}>
+                                                            <Text style={styles.planDetailsTitle}>Detalles del Cálculo:</Text>
+                                                            <View style={styles.planDetailsGrid}>
+                                                                {plan.gender && <Text style={styles.planDetailText}>• Género: {plan.gender}</Text>}
+                                                                {plan.age && <Text style={styles.planDetailText}>• Edad: {plan.age} años</Text>}
+                                                                {plan.weight && <Text style={styles.planDetailText}>• Peso: {plan.weight} kg</Text>}
+                                                                {plan.height && <Text style={styles.planDetailText}>• Altura: {plan.height} cm</Text>}
+                                                                {plan.activity_level && <Text style={styles.planDetailText}>• Nivel Actividad: {plan.activity_level}</Text>}
+                                                                {plan.formula && <Text style={styles.planDetailText}>• Fórmula: {plan.formula === 'mifflin' ? 'Mifflin-St Jeor' : plan.formula === 'harris' ? 'Harris-Benedict' : 'Tinsley'}</Text>}
+                                                                {plan.objective && <Text style={styles.planDetailText}>• Objetivo: {plan.objective}</Text>}
+                                                                {plan.caloric_adjustment != null && <Text style={styles.planDetailText}>• Ajuste Calórico: {plan.caloric_adjustment} kcal</Text>}
                                                             </View>
-                                                        ))}
-                                                    </View>
-                                                    {day.exercises.length > 0 && (
-                                                        <View style={styles.cpExList}>
-                                                            {day.exercises.map((pe, idx) => (
-                                                                <Text key={pe.exercise.id || idx} style={styles.cpExText} numberOfLines={1}>
-                                                                    {idx + 1}. {pe.exercise.name} · {pe.sets}×{pe.minReps}-{pe.maxReps}
-                                                                </Text>
-                                                            ))}
                                                         </View>
                                                     )}
+
+                                                    {parsedMeals.map((meal: any, index: number) => {
+                                                        const opt1Foods = (meal.foods_option_1 && meal.foods_option_1.length > 0)
+                                                            ? meal.foods_option_1
+                                                            : meal.foods?.filter((f: any) => !f.option || Number(f.option) === 1) || [];
+                                                        const opt2Foods = (meal.foods_option_2 && meal.foods_option_2.length > 0)
+                                                            ? meal.foods_option_2
+                                                            : meal.foods?.filter((f: any) => Number(f.option) === 2) || [];
+                                                        const hasOpt2 = opt2Foods.length > 0;
+
+                                                        return (
+                                                            <View key={meal.id || index} style={styles.cpDayRow}>
+                                                                <View style={styles.cpDayHeader}>
+                                                                    <Text style={styles.cpDayLabel}>{meal.name}</Text>
+                                                                    {meal.time ? (
+                                                                        <Text style={{ fontSize: 11, color: colors.textMuted, fontWeight: '600' }}>
+                                                                            🕒 {meal.time}
+                                                                        </Text>
+                                                                    ) : null}
+                                                                </View>
+
+                                                                {/* Opción 1 */}
+                                                                {opt1Foods.length > 0 && (
+                                                                    <View
+                                                                        style={[
+                                                                            styles.cpDayExercises,
+                                                                            hasOpt2 && {
+                                                                                backgroundColor: mode === 'dark' ? 'rgba(16, 185, 129, 0.08)' : 'rgba(16, 185, 129, 0.06)',
+                                                                                borderWidth: 1,
+                                                                                borderColor: 'rgba(16, 185, 129, 0.25)',
+                                                                                borderRadius: 10,
+                                                                                padding: 8,
+                                                                                marginTop: 6,
+                                                                            },
+                                                                        ]}
+                                                                    >
+                                                                        {hasOpt2 && (
+                                                                            <View style={{ alignSelf: 'flex-start', backgroundColor: 'rgba(16, 185, 129, 0.18)', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 6, marginBottom: 6 }}>
+                                                                                <Text style={{ fontSize: 11, fontWeight: '800', color: '#10B981' }}>Opción 1</Text>
+                                                                            </View>
+                                                                        )}
+                                                                        {opt1Foods.map((food: any, idx: number) => (
+                                                                            <Text key={food.id || idx} style={styles.cpExTextWhite} numberOfLines={2}>
+                                                                                {idx + 1}. {food.name} · {food.serving_size} {food.serving_unit}
+                                                                                {food.calories != null ? ` (${Math.round(food.calories)} kcal)` : ''}
+                                                                            </Text>
+                                                                        ))}
+                                                                    </View>
+                                                                )}
+
+                                                                {/* Separador y Opción 2 */}
+                                                                {hasOpt2 && (
+                                                                    <View
+                                                                        style={[
+                                                                            styles.cpDayExercises,
+                                                                            {
+                                                                                backgroundColor: mode === 'dark' ? 'rgba(168, 85, 247, 0.08)' : 'rgba(168, 85, 247, 0.06)',
+                                                                                borderWidth: 1,
+                                                                                borderColor: 'rgba(168, 85, 247, 0.28)',
+                                                                                borderRadius: 10,
+                                                                                padding: 8,
+                                                                                marginTop: 8,
+                                                                            },
+                                                                        ]}
+                                                                    >
+                                                                        <View style={{ alignSelf: 'flex-start', backgroundColor: 'rgba(168, 85, 247, 0.2)', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 6, marginBottom: 6 }}>
+                                                                            <Text style={{ fontSize: 11, fontWeight: '800', color: '#A855F7' }}>Opción 2</Text>
+                                                                        </View>
+                                                                        {opt2Foods.map((food: any, idx: number) => (
+                                                                            <Text key={food.id || idx} style={styles.cpExTextWhite} numberOfLines={2}>
+                                                                                {idx + 1}. {food.name} · {food.serving_size} {food.serving_unit}
+                                                                                {food.calories != null ? ` (${Math.round(food.calories)} kcal)` : ''}
+                                                                            </Text>
+                                                                        ))}
+                                                                    </View>
+                                                                )}
+                                                            </View>
+                                                        );
+                                                    })}
                                                 </View>
-                                            );
-                                        })}
+                                            )}
+                                        </View>
+                                    );
+                                }) : (
+                                    <View style={styles.cpEmpty}>
+                                        <CalendarDays size={24} color={colors.textMuted} />
+                                        <Text style={styles.cpEmptyText}>No hay planes de alimentación asignados</Text>
                                     </View>
                                 )}
                             </View>
-                        );
-                    }) : (
-                        <View style={styles.cpEmpty}>
-                            <CalendarDays size={24} color={colors.textMuted} />
-                            <Text style={styles.cpEmptyText}>No hay planes asignados</Text>
-                        </View>
-                    )}
-                </View>
-                <View style={styles.section}>
-                    <Text style={styles.sectionTitle}>Planes de Alimentación</Text>
-                    {clientNutritionPlans.length > 0 ? clientNutritionPlans.map(plan => {
-                        let parsedMeals: any[] = [];
-                        if (Array.isArray(plan.meals)) {
-                            parsedMeals = plan.meals;
-                        } else if (typeof plan.meals === 'string') {
-                            try { parsedMeals = JSON.parse(plan.meals); } catch (e) { }
-                        } else if ((plan as any).meals_data && typeof (plan as any).meals_data === 'string') {
-                            try { parsedMeals = JSON.parse((plan as any).meals_data); } catch (e) { }
-                        }
-                        const totalMeals = parsedMeals.length;
-                        const dateText = plan.created_at ? new Date(plan.created_at).toLocaleDateString() : '';
-                        const isExpanded = expandedNutritionPlan === plan.id;
-                        return (
-                            <View key={plan.id} style={styles.cpCard}>
-                                <TouchableOpacity
-                                    style={styles.cpHeader}
-                                    onPress={() => setExpandedNutritionPlan(isExpanded ? null : String(plan.id))}
-                                    activeOpacity={0.7}
-                                >
-                                    <View style={styles.cpIconBg}>
-                                        <CalendarDays size={20} color={colors.primary} />
-                                    </View>
-                                    <View style={{ flex: 1 }}>
-                                        <Text style={styles.cpTitle}>Plan {dateText}</Text>
-                                        <Text style={styles.cpSub}>{totalMeals} tiempos de comida</Text>
-                                        {plan.tdee || plan.target_calories ? (
-                                            <Text style={[styles.cpSub, { color: colors.text }]}>
-                                                Gasto cal total: {plan.tdee || '--'} kcal | Objetivo: {plan.target_calories || '--'} kcal
-                                            </Text>
-                                        ) : null}
-                                    </View>
-                                    <View style={styles.cpStatRow}>
-                                        <Text style={styles.cpStatText}>{plan.total_calories} kcal</Text>
-                                    </View>
-
-                                    <View style={{ flexDirection: 'row', gap: 12, marginRight: 8 }}>
-                                        <TouchableOpacity
-                                            onPress={() => router.push({ pathname: '/client/nutrition/[id]', params: { id: String(client.id), planId: String(plan.id) } } as any)}
-                                            hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-                                        >
-                                            <Edit size={18} color={colors.textMuted} />
-                                        </TouchableOpacity>
-                                        <TouchableOpacity
-                                            onPress={() => handleDeleteNutritionPlan(plan.id)}
-                                            hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-                                        >
-                                            <Trash2 size={18} color={colors.danger} />
-                                        </TouchableOpacity>
-                                    </View>
-
-                                    {isExpanded ? <ChevronUp size={20} color={colors.textMuted} /> : <ChevronDown size={20} color={colors.textMuted} />}
-                                </TouchableOpacity>
-
-                                {isExpanded && (
-                                    <View style={styles.cpDaysList}>
-                                        {(plan.gender || plan.weight || plan.objective) && (
-                                            <View style={styles.planDetailsContainer}>
-                                                <Text style={styles.planDetailsTitle}>Detalles del Cálculo:</Text>
-                                                <View style={styles.planDetailsGrid}>
-                                                    {plan.gender && <Text style={styles.planDetailText}>• Género: {plan.gender}</Text>}
-                                                    {plan.age && <Text style={styles.planDetailText}>• Edad: {plan.age} años</Text>}
-                                                    {plan.weight && <Text style={styles.planDetailText}>• Peso: {plan.weight} kg</Text>}
-                                                    {plan.height && <Text style={styles.planDetailText}>• Altura: {plan.height} cm</Text>}
-                                                    {plan.activity_level && <Text style={styles.planDetailText}>• Nivel Actividad: {plan.activity_level}</Text>}
-                                                    {plan.formula && <Text style={styles.planDetailText}>• Fórmula: {plan.formula === 'mifflin' ? 'Mifflin-St Jeor' : plan.formula === 'harris' ? 'Harris-Benedict' : 'Tinsley'}</Text>}
-                                                    {plan.objective && <Text style={styles.planDetailText}>• Objetivo: {plan.objective}</Text>}
-                                                    {plan.caloric_adjustment != null && <Text style={styles.planDetailText}>• Ajuste Calórico: {plan.caloric_adjustment} kcal</Text>}
-                                                </View>
-                                            </View>
-                                        )}
-
-                                        {parsedMeals.map((meal: any, index: number) => (
-                                            <View key={meal.id || index} style={styles.cpDayRow}>
-                                                <Text style={styles.cpDayLabel}>{meal.name}</Text>
-                                                {meal.foods && meal.foods.length > 0 && (
-                                                    <View style={styles.cpDayExercises}>
-                                                        {meal.foods.map((food: any, idx: number) => (
-                                                            <Text key={food.id || idx} style={styles.cpExTextWhite} numberOfLines={1}>
-                                                                {idx + 1}. {food.name} · {food.serving_size} {food.serving_unit}
-                                                            </Text>
-                                                        ))}
-                                                    </View>
-                                                )}
-                                            </View>
-                                        ))}
-                                    </View>
-                                )}
-                            </View>
-                        );
-                    }) : (
-                        <View style={styles.cpEmpty}>
-                            <CalendarDays size={24} color={colors.textMuted} />
-                            <Text style={styles.cpEmptyText}>No hay planes de alimentación asignados</Text>
-                        </View>
-                    )}
+                        )}
+                    </View>
                 </View>
 
                 <View style={styles.actionSection}>
@@ -1134,5 +1289,44 @@ const getStyles = (Colors: any, mode?: 'dark' | 'light') => StyleSheet.create({
         fontSize: 14,
         fontWeight: '600',
         color: Colors.textMuted,
+    },
+    collapsibleSectionCard: {
+        backgroundColor: Colors.surface,
+        borderRadius: 20,
+        borderWidth: 1,
+        borderColor: Colors.border,
+        overflow: 'hidden',
+    },
+    collapsibleSectionHeader: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        padding: 16,
+        gap: 12,
+    },
+    collapsibleSectionIcon: {
+        width: 40,
+        height: 40,
+        borderRadius: 12,
+        backgroundColor: Colors.primary + '15',
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    collapsibleSectionTitle: {
+        fontSize: 16,
+        fontWeight: '800',
+        color: Colors.text,
+    },
+    collapsibleSectionSub: {
+        fontSize: 12,
+        color: Colors.textMuted,
+        marginTop: 2,
+    },
+    collapsibleSectionBody: {
+        paddingHorizontal: 12,
+        paddingBottom: 12,
+        paddingTop: 4,
+        borderTopWidth: 1,
+        borderTopColor: Colors.border,
+        gap: 10,
     },
 });

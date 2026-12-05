@@ -29,7 +29,10 @@ import {
     Check,
     Clock,
     Plus,
+    ZoomIn,
 } from 'lucide-react-native';
+
+import { ZoomableImageModal } from '@/components/ZoomableImageModal';
 
 import { useTheme } from '@/context/ThemeContext';
 import { Colors, Spacing } from '@/constants/theme';
@@ -47,7 +50,8 @@ export default function ProgressDetailScreen() {
     const { colors, mode } = useTheme();
     const { currentUser, clients } = useUser();
 
-    const canEdit = currentUser?.role !== 'client' && (currentUser?.role === 'coach' || currentUser?.role === 'independiente');
+    const userRole = String(currentUser?.role || '');
+    const canEdit = userRole === 'coach' || userRole === 'independiente' || userRole === 'admin';
     const [isDeleting, setIsDeleting] = useState(false);
     const [unit, setUnit] = useState<'cm' | 'in'>('cm');
     const [historyLogs, setHistoryLogs] = useState<any[]>([]);
@@ -140,6 +144,13 @@ export default function ProgressDetailScreen() {
     ].filter(p => p.url);
 
     const [activeSlide, setActiveSlide] = useState(0);
+    const [zoomModalVisible, setZoomModalVisible] = useState(false);
+    const [zoomInitialIndex, setZoomInitialIndex] = useState(0);
+
+    const openPhotoZoom = (idx: number) => {
+        setZoomInitialIndex(idx);
+        setZoomModalVisible(true);
+    };
 
     const onScroll = (event: any) => {
         const slideSize = event.nativeEvent.layoutMeasurement.width;
@@ -384,9 +395,23 @@ export default function ProgressDetailScreen() {
                 </TouchableOpacity>
                 <Text style={styles.headerTitle}>Detalles de Progreso</Text>
                 {canEdit && progress.id && progress.id !== 'initial_bio' ? (
-                    <TouchableOpacity onPress={handleEdit} style={styles.editBtn} activeOpacity={0.7}>
-                        <Edit size={18} color="#f97316" />
-                    </TouchableOpacity>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                        <TouchableOpacity onPress={handleEdit} style={styles.editBtn} activeOpacity={0.7}>
+                            <Edit size={18} color="#f97316" />
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                            onPress={handleDelete}
+                            style={[styles.editBtn, { backgroundColor: 'rgba(239, 68, 68, 0.14)' }]}
+                            activeOpacity={0.7}
+                            disabled={isDeleting}
+                        >
+                            {isDeleting ? (
+                                <ActivityIndicator size="small" color="#ef4444" />
+                            ) : (
+                                <Trash2 size={18} color="#ef4444" />
+                            )}
+                        </TouchableOpacity>
+                    </View>
                 ) : (
                     <View style={{ width: 40 }} />
                 )}
@@ -405,12 +430,20 @@ export default function ProgressDetailScreen() {
                             scrollEventThrottle={16}
                         >
                             {photos.map((photo, idx) => (
-                                <View key={idx} style={styles.slide}>
+                                <TouchableOpacity
+                                    key={idx}
+                                    style={styles.slide}
+                                    activeOpacity={0.92}
+                                    onPress={() => openPhotoZoom(idx)}
+                                >
                                     <Image source={{ uri: photo.url }} style={styles.slideImage} />
                                     <View style={styles.slideLabelContainer}>
                                         <Text style={styles.slideLabel}>{photo.label}</Text>
                                     </View>
-                                </View>
+                                    <View style={styles.zoomBadge}>
+                                        <ZoomIn size={16} color="#FFFFFF" />
+                                    </View>
+                                </TouchableOpacity>
                             ))}
                         </ScrollView>
                         {photos.length > 1 && (
@@ -709,6 +742,13 @@ export default function ProgressDetailScreen() {
 
                 <View style={{ height: 40 }} />
             </ScrollView>
+
+            <ZoomableImageModal
+                visible={zoomModalVisible}
+                photos={photos}
+                initialIndex={zoomInitialIndex}
+                onClose={() => setZoomModalVisible(false)}
+            />
         </View>
     );
 }
@@ -788,6 +828,19 @@ const styles = StyleSheet.create({
         color: '#fff',
         fontWeight: '700',
         fontSize: 13,
+    },
+    zoomBadge: {
+        position: 'absolute',
+        top: 12,
+        right: 12,
+        width: 34,
+        height: 34,
+        borderRadius: 17,
+        backgroundColor: 'rgba(0,0,0,0.6)',
+        borderWidth: 1,
+        borderColor: 'rgba(255,255,255,0.2)',
+        alignItems: 'center',
+        justifyContent: 'center',
     },
     pagination: {
         flexDirection: 'row',

@@ -7,6 +7,7 @@ import {
     Platform,
     ScrollView,
     StyleSheet,
+    Switch,
     Text,
     TextInput,
     TouchableOpacity,
@@ -17,6 +18,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as ImagePicker from 'expo-image-picker';
 import {
     ArrowLeft,
+    Bell,
     Calendar,
     Camera,
     Check,
@@ -27,8 +29,11 @@ import {
     Activity,
     RotateCcw,
     X,
-    Sparkles
+    Sparkles,
+    ZoomIn,
 } from 'lucide-react-native';
+
+import { ZoomableImageModal, ZoomablePhoto } from '@/components/ZoomableImageModal';
 
 import { useTheme } from '@/context/ThemeContext';
 import { useUser } from '@/context/UserContext';
@@ -100,8 +105,28 @@ export default function ClientProgressEditScreen() {
     });
 
     const { currentUser } = useUser();
+    const isCoach = currentUser?.role === 'coach' || String(currentUser?.role || '') === 'admin';
     const [isLoading, setIsLoading] = useState(false);
     const [progressId, setProgressId] = useState<string | null>(null);
+    const [requestReviewQuestionnaire, setRequestReviewQuestionnaire] = useState(false);
+    const [reviewCompletedAt, setReviewCompletedAt] = useState<string | null>(null);
+    const [zoomModalVisible, setZoomModalVisible] = useState(false);
+    const [zoomPhotos, setZoomPhotos] = useState<ZoomablePhoto[]>([]);
+    const [zoomInitialIndex, setZoomInitialIndex] = useState(0);
+
+    const openEditPhotoZoom = (targetKey: 'front' | 'side' | 'back') => {
+        const list: { key: 'front' | 'side' | 'back'; label: string; url: string | null }[] = [
+            { key: 'front', label: 'Frente', url: photos.front || (!deletedPhotos.front ? originalPhotos.front : null) },
+            { key: 'side', label: 'Perfil', url: photos.side || (!deletedPhotos.side ? originalPhotos.side : null) },
+            { key: 'back', label: 'Espalda', url: photos.back || (!deletedPhotos.back ? originalPhotos.back : null) },
+        ];
+        const valid = list.filter((p): p is { key: 'front' | 'side' | 'back'; label: string; url: string } => !!p.url);
+        const idx = Math.max(0, valid.findIndex(p => p.key === targetKey));
+        if (valid.length === 0) return;
+        setZoomPhotos(valid.map(p => ({ url: p.url, label: p.label })));
+        setZoomInitialIndex(idx);
+        setZoomModalVisible(true);
+    };
 
     useEffect(() => {
         if (currentUser?.role === 'client') {
@@ -123,6 +148,8 @@ export default function ClientProgressEditScreen() {
                 }
                 setWeight(progress.weight ? String(progress.weight) : '');
                 setComments(progress.comments || '');
+                setRequestReviewQuestionnaire(Boolean(progress.request_review_questionnaire));
+                setReviewCompletedAt(progress.review_questionnaire_completed_at || null);
 
                 if (progress.measurements && Object.keys(progress.measurements).length > 0) {
                     const measArr = Object.entries(progress.measurements).map(([k, v]) => ({
@@ -257,11 +284,20 @@ export default function ClientProgressEditScreen() {
 
         setIsLoading(true);
         try {
+            if (!clientId || !progressId) {
+                showToast.error('Faltan datos de la evaluación para guardar');
+                setIsLoading(false);
+                return;
+            }
+
             const formData = new FormData();
-            formData.append('_method', 'PUT');
             if (recordedAt.trim()) formData.append('recorded_at', recordedAt.trim());
-            if (weight) formData.append('weight', weight);
-            if (comments) formData.append('comments', comments);
+            const cleanWeight = weight.trim().replace(',', '.');
+            if (cleanWeight) formData.append('weight', cleanWeight);
+            if (comments.trim()) formData.append('comments', comments.trim());
+            if (isCoach) {
+                formData.append('request_review_questionnaire', requestReviewQuestionnaire ? '1' : '0');
+            }
 
             const measurementsObj: Record<string, string> = {};
             dynamicMeasurements.forEach(m => {
@@ -272,34 +308,53 @@ export default function ClientProgressEditScreen() {
             formData.append('measurements', JSON.stringify(measurementsObj));
 
             // Process photos
-            (['front', 'side', 'back'] as const).forEach(sideStr => {
+            for (const sideStr of ['front', 'side', 'back'] as const) {
                 if (deletedPhotos[sideStr]) {
                     formData.append(`delete_${sideStr}_photo`, '1');
                 }
 
                 const uri = photos[sideStr];
                 if (uri) {
-                    const filename = uri.split('/').pop() || `${sideStr}_photo.jpg`;
-                    const match = /\.(\w+)$/.exec(filename);
-                    const type = match ? `image/${match[1]}` : `image/jpeg`;
-                    // @ts-ignore
-                    formData.append(`${sideStr}_photo`, {
-                        uri: Platform.OS === 'android' ? uri : uri.replace('file://', ''),
-                        name: filename,
-                        type,
-                    });
+                    const rawFilename = uri.split('/').pop()?.split('?')[0] || `${sideStr}_photo.jpg`;
+                    const match = /\.(\w+)$/.exec(rawFilename);
+                    const ext = match ? match[1].toLowerCase() : 'jpeg';
+                    const filename = match ? rawFilename : `${rawFilename}.jpg`;
+                    const type = ext === 'jpg' ? 'image/jpeg' : `image/${ext}`;
+
+                    if (Platform.OS === 'web') {
+                        const blobRes = await fetch(uri);
+                        const blob = await blobRes.blob();
+                        formData.append(`${sideStr}_photo`, blob, filename);
+                    } else {
+                        // @ts-ignore
+                        formData.append(`${sideStr}_photo`, {
+                            uri,
+                            name: filename,
+                            type,
+                        });
+                    }
                 }
-            });
+            }
 
             await api.post(`clients/${clientId}/progress/${progressId}`, formData, {
-                headers: { 'Content-Type': 'multipart/form-data' }
+                timeout: 60000,
             });
 
             showToast.success('Evaluación actualizada correctamente');
             router.back();
-        } catch (error) {
-            console.error('Error updating progress:', error);
-            showToast.error('No se pudo actualizar la evaluación');
+        } catch (error: any) {
+            const status = error?.response?.status;
+            const serverData = error?.response?.data;
+            console.error('Error updating progress:', {
+                status,
+                message: error?.message,
+                data: serverData,
+                url: `clients/${clientId}/progress/${progressId}`,
+            });
+            const serverMsg =
+                serverData?.message ||
+                (serverData?.errors ? Object.values(serverData.errors).flat().join(', ') : null);
+            showToast.error(serverMsg ? `Error (${status || 'red'}): ${serverMsg}` : `No se pudo actualizar (${status || error?.message || 'error de red'})`);
         } finally {
             setIsLoading(false);
         }
@@ -317,12 +372,27 @@ export default function ClientProgressEditScreen() {
 
                 {currentUri ? (
                     <View style={styles.photoContainer}>
-                        <Image source={{ uri: currentUri }} style={styles.previewImage} resizeMode="cover" />
+                        <TouchableOpacity
+                            style={{ width: '100%', height: '100%' }}
+                            activeOpacity={0.9}
+                            onPress={() => openEditPhotoZoom(key)}
+                        >
+                            <Image source={{ uri: currentUri }} style={styles.previewImage} resizeMode="cover" />
+                        </TouchableOpacity>
                         
                         {/* Status Badge */}
                         <View style={[styles.photoBadge, newUri ? styles.photoBadgeNew : styles.photoBadgeOriginal]}>
                             <Text style={styles.photoBadgeText}>{newUri ? 'Nueva' : 'Guardada'}</Text>
                         </View>
+
+                        {/* Zoom indicator */}
+                        <TouchableOpacity
+                            style={styles.zoomIconBadge}
+                            onPress={() => openEditPhotoZoom(key)}
+                            activeOpacity={0.8}
+                        >
+                            <ZoomIn size={14} color="#FFFFFF" />
+                        </TouchableOpacity>
 
                         {/* Action buttons */}
                         <View style={styles.photoActions}>
@@ -529,6 +599,58 @@ export default function ClientProgressEditScreen() {
                     />
                 </View>
 
+                {/* Alerta de Cuestionario de Seguimiento (Solo Coach) */}
+                {isCoach && (
+                    <View
+                        style={[
+                            styles.section,
+                            {
+                                borderWidth: 1.5,
+                                borderColor: requestReviewQuestionnaire ? '#10B981' : colors.border,
+                                backgroundColor: requestReviewQuestionnaire
+                                    ? (mode === 'dark' ? 'rgba(16, 185, 129, 0.10)' : 'rgba(16, 185, 129, 0.08)')
+                                    : colors.surface,
+                            },
+                        ]}
+                    >
+                        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 }}>
+                                <View style={{
+                                    width: 36,
+                                    height: 36,
+                                    borderRadius: 10,
+                                    backgroundColor: requestReviewQuestionnaire ? 'rgba(16, 185, 129, 0.20)' : colors.background,
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                }}>
+                                    <Bell size={18} color={requestReviewQuestionnaire ? '#10B981' : colors.textMuted} />
+                                </View>
+                                <View style={{ flex: 1 }}>
+                                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                                        <Text style={{ fontSize: 14, fontWeight: '800', color: requestReviewQuestionnaire ? '#10B981' : colors.text }}>
+                                            Activar alerta de cuestionario
+                                        </Text>
+                                        {reviewCompletedAt ? (
+                                            <View style={{ backgroundColor: 'rgba(16, 185, 129, 0.20)', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6 }}>
+                                                <Text style={{ fontSize: 10, fontWeight: '800', color: '#10B981' }}>COMPLETADO</Text>
+                                            </View>
+                                        ) : null}
+                                    </View>
+                                    <Text style={{ fontSize: 12, color: colors.textMuted, marginTop: 2, lineHeight: 16 }}>
+                                        Aparecerá un aviso al cliente en su inicio para llenar el cuestionario de seguimiento de esta revisión.
+                                    </Text>
+                                </View>
+                            </View>
+                            <Switch
+                                value={requestReviewQuestionnaire}
+                                onValueChange={setRequestReviewQuestionnaire}
+                                trackColor={{ false: colors.border, true: 'rgba(16, 185, 129, 0.45)' }}
+                                thumbColor={requestReviewQuestionnaire ? '#10B981' : '#94A3B8'}
+                            />
+                        </View>
+                    </View>
+                )}
+
                 {/* Botón Guardar */}
                 <TouchableOpacity
                     style={[styles.submitBtn, isLoading && { opacity: 0.7 }]}
@@ -546,6 +668,13 @@ export default function ClientProgressEditScreen() {
                     )}
                 </TouchableOpacity>
             </ScrollView>
+
+            <ZoomableImageModal
+                visible={zoomModalVisible}
+                photos={zoomPhotos}
+                initialIndex={zoomInitialIndex}
+                onClose={() => setZoomModalVisible(false)}
+            />
         </KeyboardAvoidingView>
     );
 }
@@ -773,6 +902,17 @@ const getStyles = (colors: any, mode: string) => StyleSheet.create({
         fontSize: 9,
         fontWeight: '800',
         color: '#000',
+    },
+    zoomIconBadge: {
+        position: 'absolute',
+        top: 6,
+        right: 6,
+        width: 26,
+        height: 26,
+        borderRadius: 13,
+        backgroundColor: 'rgba(0,0,0,0.65)',
+        alignItems: 'center',
+        justifyContent: 'center',
     },
     photoActions: {
         position: 'absolute',

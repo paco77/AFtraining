@@ -36,6 +36,15 @@ api.interceptors.request.use(async (config) => {
         config.url = config.url.substring(1);
     }
 
+    if (config.data instanceof FormData) {
+        if (Platform.OS === 'web') {
+            delete config.headers['Content-Type'];
+        } else {
+            config.headers['Content-Type'] = 'multipart/form-data';
+            config.transformRequest = (data) => data;
+        }
+    }
+
     // Debug: Log the full URL
     const separator = config.baseURL?.endsWith('/') || config.url?.startsWith('/') ? '' : '/';
     const fullUrl = `${config.baseURL || ''}${separator}${config.url || ''}`;
@@ -146,59 +155,95 @@ const safeNum = (v: any, fallback = 0): number => {
     return isNaN(n) || !isFinite(n) ? fallback : n;
 };
 
+const formatFoodForApi = (food: any, defaultOption: 1 | 2 = 1) => {
+    if (!food) {
+        return {
+            fatsecret_food_id: `manual_${Date.now()}`,
+            name: 'Alimento',
+            serving_size: '1',
+            serving_unit: 'g',
+            calories: 0,
+            protein: 0,
+            carbs: 0,
+            fat: 0,
+            option: defaultOption,
+        };
+    }
+    const rawFoodId = food.fatsecret_food_id || food.id;
+    const safeFoodId = rawFoodId
+        ? String(rawFoodId)
+        : `manual_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+
+    const rawAmount = food.amountText !== undefined && food.amountText !== null
+        ? String(food.amountText).trim()
+        : (food.serving_size !== undefined && food.serving_size !== null
+            ? String(food.serving_size).trim()
+            : (food.servingSize ? String(food.servingSize).replace(/[^0-9./\s,-]/g, '').trim() : '1'));
+
+    const safeServingSize = rawAmount
+        ? (rawAmount.includes('/') ? rawAmount : String(parseQuantity(rawAmount) || 1))
+        : '1';
+
+    const multiplier = (food.amountMultiplier === undefined || isNaN(Number(food.amountMultiplier)))
+        ? 1
+        : safeNum(food.amountMultiplier, 1);
+
+    const safeUnit = String(
+        food.unit || food.serving_unit || (typeof food.servingSize === 'string' ? food.servingSize.replace(/[0-9./\s,-]/g, '').trim() : '') || 'g'
+    );
+
+    const optVal = food.option === 2 || defaultOption === 2 ? 2 : 1;
+
+    return {
+        fatsecret_food_id: safeFoodId,
+        name: String(food.name || 'Alimento'),
+        serving_size: String(safeServingSize),
+        serving_unit: safeUnit,
+        calories: Math.round(safeNum(food.calories) * multiplier * 100) / 100,
+        protein: Math.round(safeNum(food.protein) * multiplier * 100) / 100,
+        carbs: Math.round(safeNum(food.carbs) * multiplier * 100) / 100,
+        fat: Math.round(safeNum(food.fat) * multiplier * 100) / 100,
+        option: optVal,
+    };
+};
+
 const formatMealsForApi = (parsedMeals: any[]) => {
     return (parsedMeals || []).map((meal: any, mealIdx: number) => {
-        if (!meal) return { name: `Comida ${mealIdx + 1}`, foods: [] };
+        if (!meal) {
+            return {
+                name: `Comida ${mealIdx + 1}`,
+                time: null,
+                foods: [],
+                foods_option_1: [],
+                foods_option_2: [],
+            };
+        }
         const safeMealName = (meal.name && String(meal.name).trim())
             ? String(meal.name).trim()
             : `Comida ${mealIdx + 1}`;
+        const safeTime = (meal.time !== undefined && meal.time !== null && String(meal.time).trim() !== '')
+            ? String(meal.time).trim()
+            : null;
+
+        const rawOpt1 = Array.isArray(meal.foods_option_1)
+            ? meal.foods_option_1
+            : (Array.isArray(meal.foods) ? meal.foods.filter((f: any) => !f || !f.option || Number(f.option) === 1) : []);
+
+        const rawOpt2 = Array.isArray(meal.foods_option_2)
+            ? meal.foods_option_2
+            : (Array.isArray(meal.foodsOption2)
+                ? meal.foodsOption2
+                : (Array.isArray(meal.foods) ? meal.foods.filter((f: any) => f && Number(f.option) === 2) : []));
+
+        const formattedOpt1 = rawOpt1.map((food: any) => formatFoodForApi(food, 1));
+        const formattedOpt2 = rawOpt2.map((food: any) => formatFoodForApi(food, 2));
+
         return {
             name: safeMealName,
-            foods: ((meal && meal.foods) || []).map((food: any) => {
-                if (!food) {
-                    return {
-                        fatsecret_food_id: `manual_${Date.now()}`,
-                        name: 'Alimento',
-                        serving_size: '1',
-                        serving_unit: 'g',
-                        calories: 0,
-                        protein: 0,
-                        carbs: 0,
-                        fat: 0,
-                    };
-                }
-                const rawFoodId = food.fatsecret_food_id || food.id;
-                const safeFoodId = rawFoodId
-                    ? String(rawFoodId)
-                    : `manual_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-
-                const rawAmount = food.amountText !== undefined && food.amountText !== null
-                    ? String(food.amountText).trim()
-                    : (food.serving_size !== undefined && food.serving_size !== null
-                        ? String(food.serving_size).trim()
-                        : (food.servingSize ? String(food.servingSize).replace(/[^0-9./\s,-]/g, '').trim() : '1'));
-
-                const safeServingSize = rawAmount
-                    ? (rawAmount.includes('/') ? rawAmount : String(parseQuantity(rawAmount) || 1))
-                    : '1';
-
-                const multiplier = (food.amountMultiplier === undefined || isNaN(Number(food.amountMultiplier)))
-                    ? 1
-                    : safeNum(food.amountMultiplier, 1);
-
-                const safeUnit = food.unit || food.serving_unit || (typeof food.servingSize === 'string' ? food.servingSize.replace(/[0-9./\s,-]/g, '').trim() : '') || 'g';
-
-                return {
-                    fatsecret_food_id: safeFoodId,
-                    name: food.name || 'Alimento',
-                    serving_size: safeServingSize,
-                    serving_unit: safeUnit,
-                    calories: Math.round(safeNum(food.calories) * multiplier * 100) / 100,
-                    protein: Math.round(safeNum(food.protein) * multiplier * 100) / 100,
-                    carbs: Math.round(safeNum(food.carbs) * multiplier * 100) / 100,
-                    fat: Math.round(safeNum(food.fat) * multiplier * 100) / 100,
-                };
-            })
+            time: safeTime,
+            foods: formattedOpt1,
+            foods_option_1: formattedOpt1,
+            foods_option_2: formattedOpt2,
         };
     });
 };
@@ -223,32 +268,33 @@ export const saveNutritionPlan = async (rawData: any) => {
         const fPct = totalCals > 0 ? (lipidGrams * 9 / totalCals * 100).toFixed(0) : '0';
         const cPct = totalCals > 0 ? (carbGrams * 4 / totalCals * 100).toFixed(0) : '0';
 
-        const clientIdVal = rawData.client_id !== undefined && rawData.client_id !== null && rawData.client_id !== 'template'
-            ? (isNaN(Number(rawData.client_id)) ? rawData.client_id : Number(rawData.client_id))
+        const parsedClientId = rawData.client_id !== undefined && rawData.client_id !== null && rawData.client_id !== 'template' && rawData.client_id !== ''
+            ? Number(rawData.client_id)
             : null;
+        const clientIdVal = parsedClientId && !isNaN(parsedClientId) && parsedClientId > 0 ? parsedClientId : null;
 
-        const userNotes = rawData.notes !== undefined ? rawData.notes : '';
+        const userNotes = rawData.notes !== undefined && rawData.notes !== null ? String(rawData.notes) : '';
         const planData = {
             client_id: clientIdVal,
-            name: rawData.name || `Plan Nutricional - ${rawData.date || new Date().toISOString().split('T')[0]}`,
+            name: String(rawData.name || `Plan Nutricional - ${rawData.date || new Date().toISOString().split('T')[0]}`),
             description: (userNotes ? `${userNotes}\n\n` : '') + `Objetivo: ${rawData.objective || 'Mantenimiento'} | Fórmula: ${rawData.formula || 'mifflin'} | Macros (%): P${pPct} F${fPct} C${cPct} | Calorías Objetivo: ${totalCals}kcal`,
             notes: userNotes,
             tdee: safeNum(rawData.tdee),
             target_calories: totalCals,
-            gender: rawData.gender || 'Hombre',
+            gender: String(rawData.gender || 'Hombre'),
             weight: safeNum(rawData.weight),
             height: safeNum(rawData.height),
-            age: safeNum(rawData.age),
-            activity_level: safeNum(rawData.activity_level, 1.2),
-            formula: rawData.formula || 'mifflin',
-            objective: rawData.objective || 'Mantenimiento',
+            age: Math.round(safeNum(rawData.age)),
+            activity_level: String(rawData.activity_level !== undefined && rawData.activity_level !== null && String(rawData.activity_level).trim() !== '' ? rawData.activity_level : '1.2'),
+            formula: String(rawData.formula || 'mifflin'),
+            objective: String(rawData.objective || 'Mantenimiento'),
             caloric_adjustment: safeNum(rawData.caloric_adjustment),
             total_calories: totalCals,
             total_protein: proteinGrams,
             total_carbs: carbGrams,
             total_fat: lipidGrams,
             meals: formattedMeals,
-            meals_data: typeof rawData.meals_data === 'string' ? rawData.meals_data : JSON.stringify(rawData.meals_data || formattedMeals)
+            meals_data: JSON.stringify(formattedMeals)
         };
 
         const response = await api.post('/nutrition-plans', planData);
@@ -279,32 +325,33 @@ export const updateNutritionPlan = async (id: string | number, rawData: any) => 
         const fPct = totalCals > 0 ? (lipidGrams * 9 / totalCals * 100).toFixed(0) : '0';
         const cPct = totalCals > 0 ? (carbGrams * 4 / totalCals * 100).toFixed(0) : '0';
 
-        const clientIdVal = rawData.client_id !== undefined && rawData.client_id !== null && rawData.client_id !== 'template'
-            ? (isNaN(Number(rawData.client_id)) ? rawData.client_id : Number(rawData.client_id))
+        const parsedClientIdUpdate = rawData.client_id !== undefined && rawData.client_id !== null && rawData.client_id !== 'template' && rawData.client_id !== ''
+            ? Number(rawData.client_id)
             : null;
+        const clientIdVal = parsedClientIdUpdate && !isNaN(parsedClientIdUpdate) && parsedClientIdUpdate > 0 ? parsedClientIdUpdate : null;
 
-        const userNotesUpdate = rawData.notes !== undefined ? rawData.notes : '';
+        const userNotesUpdate = rawData.notes !== undefined && rawData.notes !== null ? String(rawData.notes) : '';
         const planData = {
             client_id: clientIdVal,
-            name: rawData.name || `Plan Nutricional - ${rawData.date || new Date().toISOString().split('T')[0]}`,
+            name: String(rawData.name || `Plan Nutricional - ${rawData.date || new Date().toISOString().split('T')[0]}`),
             description: (userNotesUpdate ? `${userNotesUpdate}\n\n` : '') + `Objetivo: ${rawData.objective || 'Mantenimiento'} | Fórmula: ${rawData.formula || 'mifflin'} | Macros (%): P${pPct} F${fPct} C${cPct} | Calorías Objetivo: ${totalCals}kcal`,
             notes: userNotesUpdate,
             tdee: safeNum(rawData.tdee),
             target_calories: totalCals,
-            gender: rawData.gender || 'Hombre',
+            gender: String(rawData.gender || 'Hombre'),
             weight: safeNum(rawData.weight),
             height: safeNum(rawData.height),
-            age: safeNum(rawData.age),
-            activity_level: safeNum(rawData.activity_level, 1.2),
-            formula: rawData.formula || 'mifflin',
-            objective: rawData.objective || 'Mantenimiento',
+            age: Math.round(safeNum(rawData.age)),
+            activity_level: String(rawData.activity_level !== undefined && rawData.activity_level !== null && String(rawData.activity_level).trim() !== '' ? rawData.activity_level : '1.2'),
+            formula: String(rawData.formula || 'mifflin'),
+            objective: String(rawData.objective || 'Mantenimiento'),
             caloric_adjustment: safeNum(rawData.caloric_adjustment),
             total_calories: totalCals,
             total_protein: proteinGrams,
             total_carbs: carbGrams,
             total_fat: lipidGrams,
             meals: formattedMeals,
-            meals_data: typeof rawData.meals_data === 'string' ? rawData.meals_data : JSON.stringify(rawData.meals_data || formattedMeals)
+            meals_data: JSON.stringify(formattedMeals)
         };
 
         const response = await api.put(`/nutrition-plans/${id}`, planData);

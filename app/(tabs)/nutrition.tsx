@@ -179,20 +179,64 @@ export default function NutritionScreen() {
                                             </View>
                                         )}
 
-                                        {item.meals?.map((meal: any, index: number) => (
-                                            <View key={meal.id || index} style={{ marginBottom: 12 }}>
-                                                <Text style={{ fontSize: 16, fontWeight: '700', color: colors.text, marginBottom: 8 }}>{meal.name}</Text>
-                                                {meal.foods && meal.foods.length > 0 && (
-                                                    <View style={{ paddingLeft: 8 }}>
-                                                        {meal.foods.map((food: any, idx: number) => (
-                                                            <Text key={food.id || idx} style={{ fontSize: 13, color: colors.text, marginBottom: 4, fontWeight: '500' }}>
-                                                                {idx + 1}. {food.name} · {food.serving_size} {food.serving_unit}
+                                        {item.meals?.map((meal: any, index: number) => {
+                                            const opt1Foods = (meal.foods_option_1 && meal.foods_option_1.length > 0)
+                                                ? meal.foods_option_1
+                                                : meal.foods?.filter((f: any) => !f.option || f.option === 1) || [];
+                                            const opt2Foods = (meal.foods_option_2 && meal.foods_option_2.length > 0)
+                                                ? meal.foods_option_2
+                                                : meal.foods?.filter((f: any) => f.option === 2) || [];
+                                            const hasOpt2 = opt2Foods.length > 0;
+
+                                            return (
+                                                <View key={meal.id || index} style={{ marginBottom: 14 }}>
+                                                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
+                                                        <Text style={{ fontSize: 15, fontWeight: '700', color: colors.text }}>{meal.name}</Text>
+                                                        {meal.time ? (
+                                                            <Text style={{ fontSize: 12, color: colors.textMuted, fontWeight: '600' }}>
+                                                                🕒 {meal.time}
                                                             </Text>
-                                                        ))}
+                                                        ) : null}
                                                     </View>
-                                                )}
-                                            </View>
-                                        ))}
+
+                                                    {/* Opción 1 */}
+                                                    {opt1Foods.length > 0 && (
+                                                        <View style={{ marginBottom: hasOpt2 ? 6 : 0, paddingLeft: 4 }}>
+                                                            {hasOpt2 && (
+                                                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 4 }}>
+                                                                    <View style={{ backgroundColor: colors.primary + '20', paddingHorizontal: 6, paddingVertical: 1, borderRadius: 4 }}>
+                                                                        <Text style={{ fontSize: 11, fontWeight: '700', color: colors.primary }}>Opción 1</Text>
+                                                                    </View>
+                                                                </View>
+                                                            )}
+                                                            {opt1Foods.map((food: any, idx: number) => (
+                                                                <Text key={food.id || idx} style={{ fontSize: 13, color: colors.text, marginBottom: 3, fontWeight: '500', paddingLeft: hasOpt2 ? 6 : 4 }}>
+                                                                    • {food.name} · {food.serving_size} {food.serving_unit}
+                                                                    {food.calories != null ? ` (${Math.round(food.calories)} kcal)` : ''}
+                                                                </Text>
+                                                            ))}
+                                                        </View>
+                                                    )}
+
+                                                    {/* Opción 2 */}
+                                                    {hasOpt2 && (
+                                                        <View style={{ marginTop: 4, paddingLeft: 4 }}>
+                                                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 4 }}>
+                                                                <View style={{ backgroundColor: 'rgba(168, 85, 247, 0.2)', paddingHorizontal: 6, paddingVertical: 1, borderRadius: 4 }}>
+                                                                    <Text style={{ fontSize: 11, fontWeight: '700', color: '#A855F7' }}>Opción 2</Text>
+                                                                </View>
+                                                            </View>
+                                                            {opt2Foods.map((food: any, idx: number) => (
+                                                                <Text key={food.id || idx} style={{ fontSize: 13, color: colors.text, marginBottom: 3, fontWeight: '500', paddingLeft: 6 }}>
+                                                                    • {food.name} · {food.serving_size} {food.serving_unit}
+                                                                    {food.calories != null ? ` (${Math.round(food.calories)} kcal)` : ''}
+                                                                </Text>
+                                                            ))}
+                                                        </View>
+                                                    )}
+                                                </View>
+                                            );
+                                        })}
 
                                         {(item.notes || (item.description && !item.description.startsWith('Objetivo:'))) && (
                                             <View style={{ marginTop: 12, backgroundColor: mode === 'dark' ? colors.surface_lowest || '#000000' : '#EDF2F7', padding: 12, borderRadius: 12, borderWidth: 1, borderColor: colors.border }}>
